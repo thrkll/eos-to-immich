@@ -96,6 +96,14 @@ Use `--upload-only` to retry pending uploads without contacting the camera. How 
 - The capture time sent to Immich comes from the camera. Without a time zone it is taken to be the server's local time; Immich normally prefers the time embedded in the file.
 - HTTPS certificates are verified. Plain `http://` URLs are refused unless `--immich-allow-http` is given, for a trusted LAN only. The API key is never logged.
 
+#### Albums per day (optional)
+
+By default uploads only appear in the Immich timeline. Add `--immich-day-albums` to also put each original into an album named after its capture date, such as `2026-12-13`. The date comes from the camera's clock. The key then also needs the `album.read`, `album.create` and `albumAsset.create` permissions.
+
+- The album is one of your own albums with exactly that name, or is created on first use. Its ID is remembered in `data/state.sqlite3`, so later photos from that day still go into it if you rename it. If you delete it, a new album is created for that day's next new photos. Photos already in it, or that you removed from it, are left alone.
+- Turning the option on also files originals uploaded earlier by this tool.
+- If adding to an album fails, the upload itself still counts. The album step is retried on the next run, and the run exits with code 1.
+
 ## Planned deployment
 
 One small Python process, one optional Docker container, persistent state/staging volume, an Immich API key, and an optional local-network status page. Direct uploads are the primary integration. External libraries and plain directories are alternatives. Configuration and container image publishing are not implemented yet.

@@ -20,6 +20,7 @@ from catalog import Catalog  # noqa: E402
 from fake_immich import KEY, FakeImmich  # noqa: E402
 
 STORAGE, PARENT = 0x00020001, 0x91940000
+ALBUM_KEY = ('asset.upload', *immich.ALBUM_PERMISSIONS)
 
 
 class UploadTestCase(unittest.TestCase):
@@ -212,6 +213,126 @@ class UploadTests(UploadTestCase):
         self.assertNotIn(KEY.encode(), (self.data / 'state.sqlite3').read_bytes())
 
 
+class DayAlbumTests(UploadTestCase):
+    def sync(self, server, key=KEY):
+        """Upload pass followed by the day-album pass, as the CLI runs them."""
+        catalog = Catalog(self.data / 'state.sqlite3')
+        try:
+            client = immich.ImmichClient(server.url, key, allow_http=True, timeout=5)
+            immich.upload_pending(catalog, client, sleep=lambda s: None, log=self.log, day_albums=True)
+            return immich.add_to_day_albums(catalog, client, sleep=lambda s: None, log=self.log)
+        finally:
+            catalog.close()
+
+    def asset_id(self, server, name):
+        return server.assets[hashlib.sha1(self.originals[name]).hexdigest()]['id']
+
+    def test_assets_go_into_one_album_per_capture_day(self):
+        self.stage('IMG_0100.JPG', os.urandom(5000), date='20261213T154506.0')
+        self.stage('IMG_0100.CR2', os.urandom(5000), date='20261213T154505.0')
+        self.stage('IMG_0001.JPG', os.urandom(5000), date='20261201T235959.0')
+        with FakeImmich(ALBUM_KEY) as server:
+            self.assertEqual(self.sync(server), (3, 0))
+            self.assertEqual(sorted(a['albumName'] for a in server.albums.values()),
+                             ['2026-12-01', '2026-12-13'])
+            self.assertEqual(server.album_named('2026-12-13')['assets'],
+                             {self.asset_id(server, 'IMG_0100.JPG'), self.asset_id(server, 'IMG_0100.CR2')})
+            self.assertEqual(server.album_named('2026-12-01')['assets'], {self.asset_id(server, 'IMG_0001.JPG')})
+            requests = len(server.album_requests())
+            self.assertEqual(self.sync(server), (0, 0))  # nothing left to do: no album requests
+            self.assertEqual(len(server.album_requests()), requests)
+        self.assertEqual({r['album_state'] for r in self.rows().values()}, {'added'})
+
+    def test_later_files_reuse_the_remembered_album_even_if_renamed(self):
+        self.stage('IMG_0100.JPG', os.urandom(5000))
+        with FakeImmich(ALBUM_KEY) as server:
+            self.sync(server)
+            album = server.album_named('2026-12-13')
+            album['albumName'] = 'Saturday walk'
+            self.stage('IMG_0101.JPG', os.urandom(5000))
+            self.assertEqual(self.sync(server), (1, 0))
+            self.assertEqual(len(server.albums), 1)
+            self.assertEqual(len(album['assets']), 2)
+
+    def test_existing_album_with_the_same_name_is_adopted(self):
+        self.stage('IMG_0100.JPG', os.urandom(5000))
+        with FakeImmich(ALBUM_KEY) as server:
+            older = server.add_album('2026-12-13')
+            server.add_album('2026-12-13')
+            server.add_album('2026-12-13', owned=False)  # shared with the user: never used
+            self.assertEqual(self.sync(server), (1, 0))
+            self.assertEqual(len(server.albums), 3)
+            self.assertEqual(server.albums[older]['assets'], {self.asset_id(server, 'IMG_0100.JPG')})
+        self.assertTrue(any('using the oldest' in line for line in self.log_lines))
+
+    def test_deleted_album_is_recreated_for_new_files(self):
+        self.stage('IMG_0100.JPG', os.urandom(5000))
+        with FakeImmich(ALBUM_KEY) as server:
+            self.sync(server)
+            server.albums.clear()
+            self.stage('IMG_0101.JPG', os.urandom(5000))
+            self.assertEqual(self.sync(server), (1, 0))
+            self.assertEqual(server.album_named('2026-12-13')['assets'], {self.asset_id(server, 'IMG_0101.JPG')})
+
+    def test_asset_already_in_album_counts_as_added(self):
+        data = os.urandom(5000)
+        self.stage('IMG_0100.JPG', data)
+        with FakeImmich(ALBUM_KEY) as server:
+            server.assets[hashlib.sha1(data).hexdigest()] = {'id': 'existing-id'}
+            album = server.add_album('2026-12-13')
+            server.albums[album]['assets'].add('existing-id')
+            self.assertEqual(self.sync(server), (1, 0))
+        self.assertEqual(self.rows()['IMG_0100.JPG']['album_state'], 'added')
+
+    def test_album_failure_keeps_upload_and_is_retried(self):
+        self.stage('IMG_0100.JPG', os.urandom(5000))
+        with FakeImmich(ALBUM_KEY, album_faults=['500'] * immich.RETRIES) as server:
+            self.assertEqual(self.sync(server), (0, 1))
+            row = self.rows()['IMG_0100.JPG']
+            self.assertEqual((row['upload_state'], row['album_state']), ('uploaded', 'failed'))
+            self.assertIn('HTTP 500', row['album_error'])
+            self.assertEqual(self.sync(server), (1, 0))
+            self.assertEqual(server.upload_count(), 1)
+            self.assertEqual(len(server.albums), 1)
+
+    def test_rejected_asset_is_recorded_per_file(self):
+        self.stage('IMG_0100.JPG', os.urandom(5000))
+        self.stage('IMG_0101.JPG', os.urandom(5000))
+        with FakeImmich(ALBUM_KEY) as server:
+            self.upload(server)
+            del server.assets[hashlib.sha1(self.originals['IMG_0101.JPG']).hexdigest()]
+            self.assertEqual(self.sync(server), (1, 1))
+        rows = self.rows()
+        self.assertEqual(rows['IMG_0100.JPG']['album_state'], 'added')
+        self.assertEqual((rows['IMG_0101.JPG']['album_state'], rows['IMG_0101.JPG']['album_error']),
+                         ('failed', 'no_permission'))
+
+    def test_outage_stops_the_album_pass(self):
+        self.stage('IMG_0100.JPG', os.urandom(5000), date='20261201T120000.0')
+        self.stage('IMG_0101.JPG', os.urandom(5000), date='20261213T120000.0')
+        with FakeImmich(ALBUM_KEY, album_faults=['down']) as server:
+            self.assertEqual(self.sync(server), (0, 1))
+        rows = self.rows()
+        self.assertEqual(rows['IMG_0100.JPG']['album_state'], 'failed')
+        self.assertIsNone(rows['IMG_0101.JPG']['album_state'])
+        self.assertTrue(any('stopping the album pass' in line for line in self.log_lines))
+
+    def test_key_without_album_permissions_is_refused(self):
+        self.stage('IMG_0100.JPG', os.urandom(5000))
+        with FakeImmich(permissions=['asset.upload', 'album.read']) as server, \
+                self.assertRaisesRegex(immich.ImmichConfigError, 'album.create, albumAsset.create'):
+            self.sync(server)
+        self.assertIsNone(self.rows()['IMG_0100.JPG']['upload_state'])
+        with FakeImmich(permissions=['asset.upload', *immich.ALBUM_PERMISSIONS]) as server:
+            self.assertEqual(self.sync(server), (1, 0))
+
+    def test_without_the_option_no_album_requests_are_made(self):
+        self.stage('IMG_0100.JPG', os.urandom(5000))
+        with FakeImmich(ALBUM_KEY) as server:
+            self.upload(server)
+            self.assertEqual(server.album_requests(), [])
+
+
 class CatalogMigrationTests(UploadTestCase):
     def test_existing_database_gains_upload_columns(self):
         db = sqlite3.connect(str(self.data / 'state.sqlite3'))
@@ -308,6 +429,22 @@ class CliUploadTests(UploadTestCase):
         self.stage('IMG_0100.JPG', os.urandom(5000))
         with FakeImmich(faults=['400']) as server:
             code, _, _ = self.main('--upload-only', '--immich-url', server.url, '--immich-allow-http')
+        self.assertEqual(code, 1)
+
+    def test_day_albums_option(self):
+        self.stage('IMG_0100.JPG', os.urandom(5000))
+        with FakeImmich(ALBUM_KEY) as server:
+            code, out, err = self.main('--upload-only', '--immich-day-albums', '--immich-url', server.url,
+                                       '--immich-allow-http')
+            self.assertEqual(code, 0, err)
+            self.assertEqual(len(server.album_named('2026-12-13')['assets']), 1)
+        self.assertIn('Immich albums: 1 added, 0 failed', out)
+
+    def test_day_album_failure_gives_nonzero_exit(self):
+        self.stage('IMG_0100.JPG', os.urandom(5000))
+        with FakeImmich(ALBUM_KEY, album_faults=['500'] * immich.RETRIES) as server:
+            code, _, _ = self.main('--upload-only', '--immich-day-albums', '--immich-url', server.url,
+                                   '--immich-allow-http')
         self.assertEqual(code, 1)
 
     def test_upload_modes_need_url(self):

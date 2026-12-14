@@ -378,9 +378,12 @@ def run_immich(args):
     catalog = Catalog(Path(args.data_dir) / STATE_FILE)
     try:
         if args.immich_check:
-            immich.check(catalog, client)
+            immich.check(catalog, client, day_albums=args.immich_day_albums)
             return 0
-        return immich.upload_pending(catalog, client)[2]
+        failed = immich.upload_pending(catalog, client, day_albums=args.immich_day_albums)[2]
+        if args.immich_day_albums:
+            failed += immich.add_to_day_albums(catalog, client)[1]
+        return failed
     finally:
         catalog.close()
 
@@ -425,6 +428,9 @@ def _main():
                               help='File containing the Immich API key (default: DATA_DIR/immich-api-key)')
     immich_group.add_argument('--immich-allow-http', action='store_true',
                               help='Allow a plain http:// Immich URL (trusted LAN only)')
+    immich_group.add_argument('--immich-day-albums', action='store_true',
+                              help='Also add each original to an Immich album named after its capture date '
+                                   '(YYYY-MM-DD); the album is created if the user has none of that name')
     immich_group.add_argument('--upload-only', action='store_true',
                               help='Skip the camera; only upload already staged originals')
     immich_group.add_argument('--immich-check', action='store_true',

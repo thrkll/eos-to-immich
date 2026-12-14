@@ -30,7 +30,16 @@ UPLOAD_COLUMNS = {
     'upload_error': 'TEXT',
     'upload_attempts': 'INTEGER NOT NULL DEFAULT 0',
     'uploaded_at': 'TEXT',
+    'album_state': 'TEXT',                # NULL (not yet) | added | failed; only with day albums
+    'album_error': 'TEXT',
 }
+# Immich albums this tool created or adopted, by name, so a renamed album is still found.
+ALBUMS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS albums (
+    name TEXT PRIMARY KEY,
+    immich_album_id TEXT NOT NULL
+)
+"""
 
 
 def _now():
@@ -45,6 +54,7 @@ class Catalog:
         self.db.execute('PRAGMA synchronous=FULL')
         with self.db:
             self.db.execute(SCHEMA)
+            self.db.execute(ALBUMS_SCHEMA)
             existing = {r['name'] for r in self.db.execute('PRAGMA table_info(assets)')}
             for column, kind in UPLOAD_COLUMNS.items():
                 if column not in existing:
@@ -92,3 +102,30 @@ class Catalog:
                 'upload_attempts=upload_attempts+1, uploaded_at=?, updated=? WHERE id=?',
                 (state, asset_id, error, now if state in ('uploaded', 'duplicate') else None,
                  now, row_id))
+
+    def pending_album_rows(self):
+        """Originals confirmed in Immich that are not yet in their day album."""
+        return self.db.execute(
+            "SELECT * FROM assets WHERE upload_state IN ('uploaded', 'duplicate') AND "
+            "immich_asset_id IS NOT NULL AND COALESCE(album_state, '') != 'added' "
+            "ORDER BY id").fetchall()
+
+    def album_result(self, row_ids, state, error=None):
+        with self.db:
+            self.db.executemany(
+                'UPDATE assets SET album_state=?, album_error=?, updated=? WHERE id=?',
+                [(state, error, _now(), row_id) for row_id in row_ids])
+
+    def album_id(self, name):
+        row = self.db.execute('SELECT immich_album_id FROM albums WHERE name=?', (name,)).fetchone()
+        return row[0] if row else None
+
+    def save_album(self, name, album_id):
+        with self.db:
+            self.db.execute('INSERT INTO albums (name, immich_album_id) VALUES (?, ?) '
+                            'ON CONFLICT (name) DO UPDATE SET immich_album_id=excluded.immich_album_id',
+                            (name, album_id))
+
+    def forget_album(self, name):
+        with self.db:
+            self.db.execute('DELETE FROM albums WHERE name=?', (name,))

@@ -6,6 +6,9 @@ Endpoints and fields were checked against the Immich v3.4.2 OpenAPI spec:
   POST /api/assets/bulk-upload-check  {assets: [{id, checksum(SHA-1)}]}   asset.upload
   POST /api/assets   multipart: assetData, fileCreatedAt, fileModifiedAt, filename;
                      header x-immich-checksum (SHA-1). 201 created / 200 duplicate.
+  GET  /api/albums?name=&isOwned=true   exact-name match                album.read
+  POST /api/albums   {albumName}                                        album.create
+  PUT  /api/albums/{id}/assets  {ids} -> [{id, success, error}]         albumAsset.create
 """
 import hashlib
 import http.client
@@ -17,13 +20,15 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 TIMEOUT = 60
 RETRIES = 3
 BACKOFF = 2.0          # seconds, doubled per attempt
 CHECK_BATCH = 100
 CHUNK = 1024 * 1024
+ALBUM_BATCH = 500
+ALBUM_PERMISSIONS = ('album.read', 'album.create', 'albumAsset.create')
 
 
 class ImmichError(Exception):
@@ -158,13 +163,48 @@ class ImmichClient:
         _, data = self._json('GET', '/server/version')
         return '{major}.{minor}.{patch}'.format(**data)
 
-    def check_key(self):
-        """Fail early unless the key is valid and may upload."""
+    def check_key(self, albums=False):
+        """Fail early unless the key is valid and may upload (and manage albums, if asked)."""
         _, data = self._json('GET', '/api-keys/me')
         permissions = set(data.get('permissions') or ()) if isinstance(data, dict) else set()
-        if not permissions & {'all', 'asset.upload'}:
-            raise ImmichConfigError('The Immich API key lacks the asset.upload permission')
+        if 'all' not in permissions:
+            needed = ('asset.upload',) + (ALBUM_PERMISSIONS if albums else ())
+            missing = [p for p in needed if p not in permissions]
+            if missing:
+                raise ImmichConfigError('The Immich API key lacks the permission(s): ' + ', '.join(missing))
         return data.get('name', '')
+
+    def find_albums(self, name):
+        """Albums owned by the key's user whose name is exactly `name`, oldest first."""
+        _, data = self._json('GET', '/albums?' + urlencode({'name': name, 'isOwned': 'true'}))
+        if not isinstance(data, list):
+            raise ImmichError('Unexpected album list response', transient=True)
+        found = [a for a in data if isinstance(a, dict) and a.get('albumName') == name and a.get('id')]
+        return sorted(found, key=lambda a: a.get('createdAt') or '')
+
+    def create_album(self, name):
+        _, data = self._json('POST', '/albums', {'albumName': name})
+        if not isinstance(data, dict) or not data.get('id'):
+            raise ImmichError('Unexpected create-album response', transient=True)
+        return data['id']
+
+    def add_to_album(self, album_id, asset_ids):
+        """-> {asset_id: None if now in the album, else the error reason}"""
+        _, data = self._json('PUT', f'/albums/{quote(album_id, safe="")}/assets', {'ids': list(asset_ids)})
+        try:
+            results = {r['id']: r for r in data}
+        except (TypeError, KeyError) as exc:
+            raise ImmichError(f'Unexpected add-to-album response: {exc!r}', transient=True) from None
+        outcome = {}
+        for asset_id in asset_ids:
+            result = results.get(asset_id)
+            if result is None:
+                outcome[asset_id] = 'missing from response'
+            elif result.get('success') or result.get('error') == 'duplicate':
+                outcome[asset_id] = None  # added now, or already there
+            else:
+                outcome[asset_id] = result.get('errorMessage') or result.get('error') or 'unknown'
+        return outcome
 
     def bulk_check(self, items):
         """items: [(client_id, sha1_hex)] -> {client_id: result dict}"""
@@ -213,9 +253,9 @@ class ImmichClient:
         return result, asset_id
 
 
-def check(catalog, client, log=print):
+def check(catalog, client, log=print, day_albums=False):
     """Read-only: verify URL and key, report what an upload pass would do."""
-    log(f'Immich {client.version()}: key "{client.check_key()}" OK', flush=True)
+    log(f'Immich {client.version()}: key "{client.check_key(day_albums)}" OK', flush=True)
     rows = [r for r in catalog.pending_uploads() if r['path'] and os.path.isfile(r['path'])]
     present = 0
     for start in range(0, len(rows), CHECK_BATCH):
@@ -225,15 +265,18 @@ def check(catalog, client, log=print):
         present += sum(1 for r in results.values() if r.get('reason') == 'duplicate')
     log(f'Immich check: {len(rows)} staged originals pending, {present} of them already in Immich; '
         'nothing uploaded', flush=True)
+    if day_albums:
+        log(f'Immich check: {len(catalog.pending_album_rows())} uploaded originals not yet in their '
+            'day album', flush=True)
 
 
-def upload_pending(catalog, client, sleep=time.sleep, log=print):
+def upload_pending(catalog, client, sleep=time.sleep, log=print, day_albums=False):
     """Upload every staged original not yet confirmed by Immich.
 
     Returns (uploaded, duplicates, failed). Raises ImmichConfigError on auth/config
     problems. Files are never deleted; failures stay pending for the next run.
     """
-    log(f'Immich {client.version()}: key "{client.check_key()}" OK', flush=True)
+    log(f'Immich {client.version()}: key "{client.check_key(day_albums)}" OK', flush=True)
     rows = catalog.pending_uploads()
     if not rows:
         log('Immich: nothing to upload', flush=True)
@@ -301,6 +344,84 @@ def upload_pending(catalog, client, sleep=time.sleep, log=print):
             duplicates += 1
     log(f'Immich: {uploaded} uploaded, {duplicates} already present, {failed} failed', flush=True)
     return uploaded, duplicates, failed
+
+
+def album_day(row):
+    """Album name for a row: its capture date (camera clock) as YYYY-MM-DD."""
+    return capture_time(row['capture_date'], row['path'] if row['path'] and os.path.isfile(row['path'])
+                        else None)[:10]
+
+
+def add_to_day_albums(catalog, client, sleep=time.sleep, log=print):
+    """Put every original confirmed in Immich into the album for its capture day.
+
+    Albums are found by exact name among the user's own albums, or created. Returns
+    (added, failed). An asset's upload state is never changed here; album failures
+    stay pending and are retried on the next pass.
+    """
+    by_day = {}
+    for row in catalog.pending_album_rows():
+        by_day.setdefault(album_day(row), []).append(row)
+    added = failed = 0
+    for day in sorted(by_day):
+        rows = by_day[day]
+        try:
+            outcome = _add_day(catalog, client, day, [r['immich_asset_id'] for r in rows], sleep, log)
+        except ImmichConfigError:
+            raise
+        except ImmichError as exc:
+            catalog.album_result([r['id'] for r in rows], 'failed', str(exc))
+            log(f'Album {day}: failed, will retry next run: {exc}', flush=True)
+            failed += len(rows)
+            if exc.network and not client.reachable():
+                log('Immich is unreachable; stopping the album pass', flush=True)
+                break
+            continue
+        ok = [r['id'] for r in rows if outcome[r['immich_asset_id']] is None]
+        catalog.album_result(ok, 'added')
+        for row in rows:
+            error = outcome[row['immich_asset_id']]
+            if error is not None:
+                catalog.album_result([row['id']], 'failed', error)
+                log(f'Album {day}: could not add {row["filename"]}: {error}', flush=True)
+                failed += 1
+        added += len(ok)
+        log(f'Album {day}: {len(ok)} added', flush=True)
+    if by_day:
+        log(f'Immich albums: {added} added, {failed} failed', flush=True)
+    return added, failed
+
+
+def _add_day(catalog, client, day, asset_ids, sleep, log):
+    album_id = catalog.album_id(day)
+    if album_id:
+        try:
+            return _add_batches(client, album_id, asset_ids, sleep, log)
+        except ImmichError as exc:
+            if exc.transient or isinstance(exc, ImmichConfigError):
+                raise
+            # 400/404: the remembered album was deleted or is no longer ours.
+            log(f'Album {day}: remembered album is gone ({exc}); looking it up again', flush=True)
+            catalog.forget_album(day)
+    existing = _retry(lambda: client.find_albums(day), sleep, log)
+    if existing:
+        album_id = existing[0]['id']
+        if len(existing) > 1:
+            log(f'Album {day}: {len(existing)} albums have this name; using the oldest', flush=True)
+    else:
+        # Not retried: a lost response could otherwise create the album twice.
+        album_id = client.create_album(day)
+        log(f'Album {day}: created', flush=True)
+    catalog.save_album(day, album_id)
+    return _add_batches(client, album_id, asset_ids, sleep, log)
+
+
+def _add_batches(client, album_id, asset_ids, sleep, log):
+    outcome = {}
+    for start in range(0, len(asset_ids), ALBUM_BATCH):
+        batch = asset_ids[start:start + ALBUM_BATCH]
+        outcome.update(_retry(lambda: client.add_to_album(album_id, batch), sleep, log))
+    return outcome
 
 
 def _retry(action, sleep, log):
