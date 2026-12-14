@@ -106,7 +106,7 @@ By default uploads only appear in the Immich timeline. Add `--immich-day-albums`
 
 ## Watch mode (experimental)
 
-Tested with simulated announcements only; not yet verified on the camera.
+One hardware run so far (EOS 80D): a wake was synced and uploaded, but it found the re-announcement loop described below. The fix is tested in simulation only; not yet re-verified on the camera.
 
 ```sh
 python3 eos_sync.py --watch --ip CAMERA_IP --output ./downloads --immich-url https://photos.example.com
@@ -115,7 +115,7 @@ python3 eos_sync.py --watch --ip CAMERA_IP --output ./downloads --immich-url htt
 Watch mode keeps running and syncs every time the camera's Wi-Fi comes on (switching it on, or waking it with a half-press):
 
 - It only listens. In smartphone mode the camera announces itself on the LAN (UPnP SSDP, UDP multicast to port 1900) each time its Wi-Fi comes up. Nothing is sent to the camera until it does, so watch mode cannot keep it awake. The host must receive that multicast: allow inbound UDP 1900 from the camera in any firewall, and use host networking in a container.
-- Each wake gets one session: wait 3 seconds, download, close the session, then run the Immich upload pass (if `--immich-url` is given). Further announcements from the same wake are ignored.
+- Each wake gets one session: wait 3 seconds, download, close the session, then run the Immich upload pass (if `--immich-url` is given). Further announcements from the same wake are ignored, and so is an announcement within 45 seconds after a completed session: the camera re-announces itself 11–20 seconds after every session ends (seen on the 80D), which would otherwise start another sync. A side effect: new shots taken right after a sync wait for the next wake.
 - A failed connection is retried at most 3 times per wake, at least 20 seconds apart (the camera refuses new sessions for about 15 seconds after one ends). After that it waits for the next wake.
 - On start it tries once straight away, in case the camera is already awake.
 - Only one process at a time can use a data directory (`DATA_DIR/lock`), in watch and one-shot mode alike.
