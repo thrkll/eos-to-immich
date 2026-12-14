@@ -6,7 +6,7 @@ Automatic wireless backup from a Canon EOS camera to your self-hosted Immich lib
 
 No cables for routine transfers. No Canon software. No custom firmware. No third-party cloud service.
 
-> **Development status:** Hardware-tested camera downloader. Immich upload is implemented and verified with a small test set on a real Immich v3.4.2 server; failure handling is so far tested against a simulated server only. Automatic background synchronization and the web dashboard are planned, not implemented. This is not yet an install-and-forget release.
+> **Development status:** Hardware-tested camera downloader. Immich upload is implemented and verified with a small test set on a real Immich v3.4.2 server; an unreachable server, a wrong key, network loss and interruption mid-upload were also checked against that server. Automatic background synchronization and the web dashboard are planned, not implemented. This is not yet an install-and-forget release.
 
 ## How it will work
 
@@ -21,7 +21,7 @@ Local-folder-only operation is retained as a useful fallback and test mode. File
 
 | Model | Status |
 |---|---|
-| Canon EOS 80D | Tested on physical hardware: pairing (including first-time pairing from Linux), reconnection after a power cycle, metadata enumeration, original JPEG, CR2 and MP4 transfer, and operation with one-minute auto power-off. |
+| Canon EOS 80D | Tested on physical hardware: pairing (including first-time pairing from Linux), reconnection after a power cycle, metadata enumeration, original JPEG, CR2 and MP4 transfer (MP4 up to 809 MiB), and operation with one-minute auto power-off. |
 | Other Canon EOS models | Untested; contributions and hardware reports welcome once the project is public. |
 
 MOV downloads and files larger than 4 GiB are untested.
@@ -65,7 +65,7 @@ How downloads are kept safe:
 - Existing files are never overwritten. An identical file already at the target path is adopted. If a different file is there, the new original is saved beside it as `<name>~<sha8>.<ext>` and a warning is printed.
 - Downloading stops cleanly, and the camera session is closed, if free space under the output folder would drop below `--min-free-gb` (default 2).
 - Ctrl-C or SIGTERM stops the run cleanly (exit code 130): an interrupted download keeps its `.part` file, is recorded as `interrupted`, and is retried on the next run.
-- The camera may refuse a new connection right after a session ends; switching it off and on again clears this.
+- The camera refuses new connections for about 15 seconds after a session ends (measured 14–17 s on an EOS 80D). Wait before running again.
 
 ### Upload to Immich
 
