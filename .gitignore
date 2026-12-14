@@ -8,3 +8,4 @@ downloads/
 *.sqlite3
 __pycache__/
 *.pyc
+data/

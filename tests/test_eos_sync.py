@@ -5,12 +5,14 @@ These run against tests/fake_camera.py only; they are not hardware results.
 import argparse
 import contextlib
 import io
+import json
 import os
 import socket
 import struct
 import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -242,13 +244,113 @@ class ParserTests(unittest.TestCase):
                          ('IMG_9999.CR2', 123456, 0x90000002, '20261231T235959'))
 
 
-class CliTests(unittest.TestCase):
-    def test_ip_and_guid_are_required(self):
-        for argv in (['--guid', TEST_GUID], ['--ip', '127.0.0.1']):
-            with self.subTest(argv=argv), mock.patch.object(sys, 'argv', ['eos_sync.py', *argv]), \
-                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+class IdentityTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data = Path(tmp.name) / 'data'
+        self.path = self.data / 'identity.json'
+
+    def load(self, *args):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return eos_sync.load_identity(self.data, *args)
+
+    def test_first_run_creates_random_identity(self):
+        guid, name = self.load()
+        self.assertEqual(str(uuid.UUID(guid)), guid)
+        self.assertEqual(name, 'EOS-Immich')
+        self.assertEqual(json.loads(self.path.read_text()), {'guid': guid, 'name': name})
+        self.assertEqual([p.name for p in self.data.iterdir()], ['identity.json'])  # no temp left
+        if os.name == 'posix':
+            self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    def test_first_run_saves_existing_pairing(self):
+        self.assertEqual(self.load(TEST_GUID.upper(), 'EOS-Old'), (TEST_GUID, 'EOS-Old'))
+        self.assertEqual(self.load(), (TEST_GUID, 'EOS-Old'))
+
+    def test_later_runs_reuse_saved_identity(self):
+        first = self.load()
+        self.assertEqual(self.load(), first)
+        self.assertEqual(self.load(first[0], first[1]), first)  # matching override is fine
+
+    def test_conflicting_override_is_refused_and_file_kept(self):
+        self.load(TEST_GUID, 'EOS-Old')
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ValueError, '--guid differs'):
+            self.load('ffffffff-4455-6677-8899-aabbccddeeff')
+        with self.assertRaisesRegex(ValueError, '--name differs'):
+            self.load(None, 'Other')
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_invalid_input_creates_nothing(self):
+        for guid, name in (('not-a-guid', None), (None, ''), (None, 'a\0b')):
+            with self.subTest(guid=guid, name=name), self.assertRaises(ValueError):
+                self.load(guid, name)
+        self.assertFalse(self.path.exists())
+
+    def test_corrupt_identity_file_is_reported_not_replaced(self):
+        self.data.mkdir()
+        for content in ('{', '[]', '{"guid": "x", "name": "n"}', '{"name": "n"}',
+                        '{"guid": "%s", "name": ""}' % TEST_GUID):
+            with self.subTest(content=content):
+                self.path.write_text(content)
+                with self.assertRaises(ValueError):
+                    self.load()
+                self.assertEqual(self.path.read_text(), content)
+
+
+class CliTests(CameraTestCase):
+    def run_main(self, fake, *argv):
+        real = socket.create_connection
+
+        def connect(address, *a, **kw):
+            return real(('127.0.0.1', fake.port), *a, **kw)
+
+        out = io.StringIO()
+        with fake, mock.patch.object(eos_sync.socket, 'create_connection', connect), \
+                mock.patch.object(sys, 'argv', ['eos_sync.py', *argv]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            try:
                 eos_sync.main()
-            self.assertEqual(cm.exception.code, 2)
+            except SystemExit as exc:
+                return exc.code, out.getvalue()
+        return 0, out.getvalue()
+
+    def test_ip_is_required(self):
+        with mock.patch.object(sys, 'argv', ['eos_sync.py', '--guid', TEST_GUID]), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+            eos_sync.main()
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_saved_identity_is_sent_on_every_run(self):
+        data = self.output.parent / 'data'
+        common = ['--ip', '127.0.0.1', '--data-dir', str(data), '--list']
+        fake = FakeCamera({})
+        code, out = self.run_main(fake, *common, '--guid', TEST_GUID, '--name', TEST_NAME)
+        self.assertEqual(code, 0, out)
+        self.assertIn('Saved given client identity', out)
+        expected = uuid.UUID(TEST_GUID).bytes_le + (TEST_NAME + '\0').encode('utf-16le')
+        self.assertEqual(fake.init_command[8:-4], expected)
+        fake = FakeCamera({})
+        code, out = self.run_main(fake, *common)  # no identity flags on later runs
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.init_command[8:-4], expected)
+
+    def test_conflicting_guid_fails_before_contacting_camera(self):
+        data = self.output.parent / 'data'
+        with contextlib.redirect_stdout(io.StringIO()):
+            eos_sync.load_identity(data, TEST_GUID, TEST_NAME)
+        argv = ['eos_sync.py', '--ip', '127.0.0.1', '--data-dir', str(data),
+                '--guid', 'ffffffff-4455-6677-8899-aabbccddeeff', '--list']
+        err = io.StringIO()
+        with mock.patch.object(eos_sync.socket, 'create_connection',
+                               side_effect=AssertionError('camera contacted')) as connect, \
+                mock.patch.object(sys, 'argv', argv), contextlib.redirect_stderr(err), \
+                self.assertRaises(SystemExit) as cm:
+            eos_sync.main()
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn('--guid differs', err.getvalue())
+        connect.assert_not_called()
 
 
 if __name__ == '__main__':

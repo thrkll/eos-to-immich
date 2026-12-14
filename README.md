@@ -21,31 +21,38 @@ Local-folder-only operation is retained as a useful fallback and test mode. File
 
 | Model | Status |
 |---|---|
-| Canon EOS 80D | Tested on physical hardware: pairing, reconnection, metadata enumeration, original MP4 transfer and operation with one-minute auto power-off. |
+| Canon EOS 80D | Tested on physical hardware: pairing (including first-time pairing from Linux), reconnection after a power cycle, metadata enumeration, original JPEG, CR2 and MP4 transfer, and operation with one-minute auto power-off. |
 | Other Canon EOS models | Untested; contributions and hardware reports welcome once the project is public. |
 
-JPEG and CR2 metadata have been observed; separate verified downloads of each type and MOV downloads are still required.
+MOV downloads and files larger than 4 GiB are untested.
 
-## Run the existing prototype
+## Run the downloader
 
-The initial repository includes the previously tested `eos_sync.py` and `Dockerfile`. Python 3.9+; no third-party packages are needed for this prototype. This is a one-shot **local downloader**, not an Immich uploader or daemon.
+`eos_sync.py` needs Python 3.9+ and no third-party packages. It is currently a one-shot **local downloader**, not an Immich uploader or daemon.
 
-From a terminal on the Linux server, with the camera on and reachable:
+### Pair the camera (first run)
 
-```sh
-python3 eos_sync.py --help
-python3 eos_sync.py --ip CAMERA_IP --guid YOUR_EXISTING_GUID --name EOS-Sync --limit 20 --list
-```
-
-Replace the placeholders; `--ip` and `--guid` are required. The existing development pairing's GUID and name can be reused; keep them in an untracked local file, not in source control. Use a different persistent identity for new installations. Do not run the old PowerShell client, phone app or another PTP/IP client at the same time. A new pairing requires approval on the camera; the complete Python first-time setup still needs a hardware test.
-
-Download one known file into a private test directory:
+1. On the camera, set up a new smartphone connection on your home Wi-Fi, using an unused profile so existing phone pairings are kept, and leave it waiting for the smartphone.
+2. Find the camera's IP address (router device list), and preferably reserve it in the router.
+3. From the server, with no phone app or other PTP/IP client connected:
 
 ```sh
-python3 eos_sync.py --ip CAMERA_IP --guid YOUR_EXISTING_GUID --name EOS-Sync --limit 200 --file MVI_0066.MP4 --output ./downloads
+python3 eos_sync.py --ip CAMERA_IP --limit 20 --list
 ```
 
-The example filename comes from the test card; substitute a file on your own card. Numeric handles are not guaranteed chronological. Omit `--limit` only when a full scan is intended. Avoid committing downloads, logs, state or secrets.
+On the first run a random client identity is created in `./data/identity.json` (change the location with `--data-dir`). Approve the connection on the camera within 60 seconds. Later runs reuse the saved identity and need no approval. Keep the data directory: losing `identity.json` means pairing again. It is private and must not be committed.
+
+To keep an identity that is already paired, pass it once on the first run: `--guid EXISTING_GUID --name EXISTING_NAME`. After that, a different `--guid` or `--name` is refused rather than silently replacing the saved pairing.
+
+### Download
+
+Download one known file into a test directory:
+
+```sh
+python3 eos_sync.py --ip CAMERA_IP --limit 20 --file IMG_0001.JPG --output ./downloads
+```
+
+Substitute a filename from the listing. Numeric handles are not guaranteed chronological. Omit `--limit` only when a full scan is intended. Avoid committing downloads, logs, state or secrets.
 
 ## Planned deployment
 

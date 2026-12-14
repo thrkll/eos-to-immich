@@ -2,15 +2,68 @@
 """Minimal read-only Canon PTP/IP file downloader. Python 3.9+."""
 import argparse
 import io
+import json
+import os
 import socket
 import struct
 import time
 import uuid
 from pathlib import Path
 
-NAME = 'EOS-Sync'
+NAME = 'EOS-Immich'
 OK = 0x2001
 MEDIA = {'.jpg', '.jpeg', '.cr2', '.cr3', '.mp4', '.mov'}
+IDENTITY_FILE = 'identity.json'
+
+
+def load_identity(data_dir, guid=None, name=None):
+    """Return the persistent (guid, name) for this installation.
+
+    The first run saves the given identity (to keep an existing pairing) or a
+    new random one. Later runs reuse it; a conflicting --guid/--name is refused
+    so a working pairing is never replaced by accident.
+    """
+    path = Path(data_dir) / IDENTITY_FILE
+    if guid is not None:
+        guid = str(uuid.UUID(guid))  # ValueError on malformed input
+    if name is not None and (not name or '\0' in name):
+        raise ValueError('Client name must be non-empty text')
+    if path.exists():
+        try:
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            saved_guid, saved_name = str(uuid.UUID(saved['guid'])), saved['name']
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ValueError(f'Invalid identity file {path}: {exc!r}') from exc
+        if not isinstance(saved_name, str) or not saved_name or '\0' in saved_name:
+            raise ValueError(f'Invalid client name in {path}')
+        if guid is not None and guid != saved_guid:
+            raise ValueError(f'--guid differs from the saved identity in {path}; '
+                             'move that file away deliberately to change pairing')
+        if name is not None and name != saved_name:
+            raise ValueError(f'--name differs from the saved identity in {path}')
+        return saved_guid, saved_name
+    identity = {'guid': guid or str(uuid.uuid4()), 'name': name or NAME}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f'.{IDENTITY_FILE}.{os.getpid()}.tmp')
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            json.dump(identity, handle, indent=2)
+            handle.write('\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.link(temp, path)  # fails instead of overwriting an existing identity
+    finally:
+        temp.unlink()
+    if hasattr(os, 'O_DIRECTORY'):
+        dir_fd = os.open(path.parent, os.O_DIRECTORY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    origin = 'Saved given' if guid else 'Created new'
+    print(f'{origin} client identity "{identity["name"]}" in {path}', flush=True)
+    return identity['guid'], identity['name']
 
 
 def read_exact(sock, size):
@@ -214,8 +267,10 @@ def sync(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--ip', required=True, help='Camera IP address')
-    parser.add_argument('--guid', required=True, help='Paired client GUID (keep private)')
-    parser.add_argument('--name', default=NAME)
+    parser.add_argument('--data-dir', type=Path, default=Path('data'),
+                        help='Persistent state directory holding the client identity (default: ./data)')
+    parser.add_argument('--guid', help='Use this client GUID on first run, e.g. an existing pairing (keep private)')
+    parser.add_argument('--name', help=f'Client name shown on the camera on first run (default: {NAME})')
     parser.add_argument('--output', type=Path, default=Path('downloads'))
     parser.add_argument('--limit', type=int, default=0, help='Inspect at most N handles per storage; 0 = all')
     parser.add_argument('--file', help='Download only a given filename')
@@ -224,6 +279,7 @@ def main():
     if args.limit < 0:
         parser.error('--limit must be nonnegative')
     try:
+        args.guid, args.name = load_identity(args.data_dir, args.guid, args.name)
         sync(args)
     except (OSError, ValueError, RuntimeError, struct.error) as exc:
         parser.exit(1, f'FAILED: {exc}\n')
