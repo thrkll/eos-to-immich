@@ -29,9 +29,10 @@ CHUNK = 1024 * 1024
 class ImmichError(Exception):
     """A request failed; `transient` errors may succeed when retried."""
 
-    def __init__(self, message, transient=False):
+    def __init__(self, message, transient=False, network=False):
         super().__init__(message)
         self.transient = transient
+        self.network = network  # no HTTP response at all (connection refused, reset, timeout)
 
 
 class ImmichConfigError(ImmichError):
@@ -120,7 +121,8 @@ class ImmichClient:
             raw = response.read(1024 * 1024)
             status = response.status
         except (OSError, http.client.HTTPException) as exc:
-            raise ImmichError(f'{method} {path}: {type(exc).__name__}: {exc}', transient=True) from None
+            raise ImmichError(f'{method} {path}: {type(exc).__name__}: {exc}', transient=True,
+                              network=True) from None
         finally:
             conn.close()
         try:
@@ -142,6 +144,15 @@ class ImmichClient:
         body = b'' if payload is None else json.dumps(payload).encode()
         headers = {'Content-Type': 'application/json'} if payload is not None else {}
         return self._send(method, path, headers, (body,) if body else (), len(body))
+
+    def reachable(self):
+        try:
+            self.version()
+            return True
+        except ImmichConfigError:
+            raise
+        except (ImmichError, KeyError, TypeError):
+            return False
 
     def version(self):
         _, data = self._json('GET', '/server/version')
@@ -246,7 +257,7 @@ def upload_pending(catalog, client, sleep=time.sleep, log=print):
     for start in range(0, len(ready), CHECK_BATCH):
         batch = ready[start:start + CHECK_BATCH]
         found.update(_retry(lambda: client.bulk_check([(str(r['id']), s) for r, s in batch]), sleep, log))
-    for row, sha1 in ready:
+    for index, (row, sha1) in enumerate(ready):
         check = found.get(str(row['id']), {})
         if check.get('action') == 'reject' and check.get('reason') == 'duplicate' and check.get('assetId'):
             note = 'existing asset is in the Immich trash' if check.get('isTrashed') else None
@@ -271,6 +282,13 @@ def upload_pending(catalog, client, sleep=time.sleep, log=print):
             catalog.upload_result(row['id'], 'failed', error=str(exc))
             log(f'Upload failed, will retry next run: {row["filename"]}: {exc}', flush=True)
             failed += 1
+            # One file's connection trouble must not block the rest, but an outage should
+            # not cost a full retry cycle per remaining file either.
+            if exc.network and not client.reachable():
+                left = len(ready) - index - 1
+                log(f'Immich is unreachable; stopping this pass with {left} more file(s) '
+                    'left pending for the next run', flush=True)
+                break
             continue
         state = 'uploaded' if status == 'created' else 'duplicate'
         catalog.upload_result(row['id'], state, asset_id)

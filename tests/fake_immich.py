@@ -25,7 +25,10 @@ def parse_multipart(content_type, body):
 class FakeImmich:
     def __init__(self, permissions=('asset.upload',), faults=()):
         self.permissions = list(permissions)
-        self.faults = list(faults)       # consumed per POST /api/assets: '500', 'drop', '400'
+        # consumed per POST /api/assets: '500', '400', 'drop' (stored, no response),
+        # 'reset' (no response), 'down' (no response to this or any later request)
+        self.faults = list(faults)
+        self.down = False
         self.assets = {}                 # sha1 -> dict
         self.requests = []               # (method, path, headers)
         self.trashed = set()
@@ -46,6 +49,11 @@ class FakeImmich:
             def body(self):
                 return self.rfile.read(int(self.headers.get('Content-Length', 0)))
 
+            def unavailable(self):
+                if fake.down:
+                    self.close_connection = True
+                return fake.down
+
             def authorized(self):
                 fake.requests.append((self.command, self.path, dict(self.headers)))
                 if self.headers.get('x-api-key') != KEY:
@@ -55,6 +63,8 @@ class FakeImmich:
                 return True
 
             def do_GET(self):
+                if self.unavailable():
+                    return
                 if self.path == '/api/server/version':
                     fake.requests.append((self.command, self.path, dict(self.headers)))
                     return self.reply(200, {'major': 3, 'minor': 4, 'patch': 2})
@@ -66,6 +76,8 @@ class FakeImmich:
                 self.reply(404, {'message': 'not found'})
 
             def do_POST(self):
+                if self.unavailable():
+                    return
                 if not self.authorized():
                     return
                 if self.path == '/api/assets/bulk-upload-check':
@@ -87,6 +99,10 @@ class FakeImmich:
                         return self.reply(500, {'message': 'boom'})
                     if fault == '400':
                         return self.reply(400, {'message': 'bad request'})
+                    if fault in ('reset', 'down'):
+                        fake.down = fault == 'down'
+                        self.close_connection = True
+                        return
                     parts = parse_multipart(self.headers['Content-Type'], body)
                     data, filename = parts['assetData']
                     sha1 = hashlib.sha1(data).hexdigest()

@@ -6,7 +6,7 @@ Automatic wireless backup from a Canon EOS camera to your self-hosted Immich lib
 
 No cables for routine transfers. No Canon software. No custom firmware. No third-party cloud service.
 
-> **Development status:** Hardware-tested camera downloader. Immich upload is implemented and tested against a simulated server only; verification against a real Immich instance is pending. Automatic background synchronization and the web dashboard are planned, not implemented. This is not yet an install-and-forget release.
+> **Development status:** Hardware-tested camera downloader. Immich upload is implemented and verified with a small test set on a real Immich v3.4.2 server; failure handling is so far tested against a simulated server only. Automatic background synchronization and the web dashboard are planned, not implemented. This is not yet an install-and-forget release.
 
 ## How it will work
 
@@ -52,7 +52,11 @@ Download one known file into a test directory:
 python3 eos_sync.py --ip CAMERA_IP --limit 20 --file IMG_0001.JPG --output ./downloads
 ```
 
-Substitute a filename from the listing. Numeric handles are not guaranteed chronological. Omit `--limit` only when a full scan is intended. Avoid committing downloads, logs, state or secrets.
+Substitute a filename from the listing.
+
+To choose which photos are downloaded, use `--photo-format jpeg`, `raw` (CR2/CR3) or `both` (the default). Videos are always included, and `--file` downloads the named file whatever this setting is. With `both`, a RAW+JPEG shot becomes two separate assets in Immich.
+
+Omitting `--limit` scans the whole card, so do that only when a full scan is intended. Numeric handles are not guaranteed chronological. Avoid committing downloads, logs, state or secrets.
 
 How downloads are kept safe:
 
@@ -60,6 +64,7 @@ How downloads are kept safe:
 - `data/state.sqlite3` records every downloaded original (camera location, name, size, capture date, SHA-256 and local path). Later runs skip recorded files, even if you have since moved them out of the output folder.
 - Existing files are never overwritten. An identical file already at the target path is adopted. If a different file is there, the new original is saved beside it as `<name>~<sha8>.<ext>` and a warning is printed.
 - Downloading stops cleanly, and the camera session is closed, if free space under the output folder would drop below `--min-free-gb` (default 2).
+- Ctrl-C or SIGTERM stops the run cleanly (exit code 130): an interrupted download keeps its `.part` file, is recorded as `interrupted`, and is retried on the next run.
 - The camera may refuse a new connection right after a session ends; switching it off and on again clears this.
 
 ### Upload to Immich
@@ -86,7 +91,7 @@ Use `--upload-only` to retry pending uploads without contacting the camera. How 
 
 - Each staged original is re-hashed and must match its download checksum before upload. It is streamed from disk with its SHA-1 so Immich can detect duplicates.
 - A file Immich already has (checked by SHA-1 first) is recorded as `duplicate` and not uploaded again. Successful uploads record the Immich asset ID in `data/state.sqlite3`.
-- Network errors, timeouts and HTTP 5xx are retried with backoff; a file that still fails stays pending for the next run. A rejected or invalid key stops the upload pass. A lost response is reconciled by Immich's checksum duplicate detection on retry.
+- Network errors, timeouts and HTTP 5xx are retried with backoff; a file that still fails stays pending for the next run, and the remaining files are still tried. If Immich itself is unreachable, the pass stops at once and leaves the remaining files pending, instead of retrying each one. A rejected or invalid key stops the upload pass. A lost response is reconciled by Immich's checksum duplicate detection on retry.
 - Staged originals are never deleted. The upload runs after the camera session is closed, and even if the camera step failed.
 - The capture time sent to Immich comes from the camera. Without a time zone it is taken to be the server's local time; Immich normally prefers the time embedded in the file.
 - HTTPS certificates are verified. Plain `http://` URLs are refused unless `--immich-allow-http` is given, for a trusted LAN only. The API key is never logged.
@@ -97,7 +102,7 @@ One small Python process, one optional Docker container, persistent state/stagin
 
 ## Development
 
-Run the simulated-camera tests (no camera needed):
+Run the simulated camera and Immich tests (no camera or server needed):
 
 ```sh
 python3 -m unittest discover -s tests -v

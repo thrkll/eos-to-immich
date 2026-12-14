@@ -128,6 +128,29 @@ class UploadTests(UploadTestCase):
             self.assertTrue(path.exists())
             self.assertEqual(self.upload(server), (1, 0, 0))
 
+    def test_connection_failures_on_one_file_do_not_block_the_rest(self):
+        self.stage('IMG_0100.JPG', os.urandom(5000))
+        self.stage('IMG_0101.JPG', os.urandom(5000))
+        with FakeImmich(faults=['reset'] * immich.RETRIES) as server:
+            self.assertEqual(self.upload(server), (1, 0, 1))
+        rows = self.rows()
+        self.assertEqual(rows['IMG_0100.JPG']['upload_state'], 'failed')
+        self.assertEqual(rows['IMG_0101.JPG']['upload_state'], 'uploaded')
+
+    def test_outage_stops_the_pass_and_leaves_the_rest_pending(self):
+        for n in range(3):
+            self.stage(f'IMG_010{n}.JPG', os.urandom(5000))
+        with FakeImmich(faults=['down']) as server:
+            self.assertEqual(self.upload(server), (0, 0, 1))
+            self.assertEqual(server.upload_count(), 1)  # later attempts never got a response
+        rows = self.rows()
+        self.assertEqual(rows['IMG_0100.JPG']['upload_state'], 'failed')
+        self.assertIsNone(rows['IMG_0101.JPG']['upload_state'])
+        self.assertIsNone(rows['IMG_0102.JPG']['upload_state'])
+        self.assertTrue(any('2 more file(s) left pending' in line for line in self.log_lines))
+        with FakeImmich() as server:  # back up: everything is uploaded on the next pass
+            self.assertEqual(self.upload(server), (3, 0, 0))
+
     def test_client_error_is_not_retried(self):
         self.stage('IMG_0100.JPG', os.urandom(5000))
         with FakeImmich(faults=['400']) as server:

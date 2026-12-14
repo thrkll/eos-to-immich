@@ -7,6 +7,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import socket
 import sqlite3
 import struct
@@ -20,7 +21,11 @@ from catalog import Catalog
 
 NAME = 'EOS-Immich'
 OK = 0x2001
-MEDIA = {'.jpg', '.jpeg', '.cr2', '.cr3', '.mp4', '.mov'}
+JPEG = {'.jpg', '.jpeg'}
+RAW = {'.cr2', '.cr3'}
+VIDEO = {'.mp4', '.mov'}
+MEDIA = JPEG | RAW | VIDEO
+PHOTO_FORMATS = {'both': MEDIA, 'jpeg': JPEG | VIDEO, 'raw': RAW | VIDEO}
 IDENTITY_FILE = 'identity.json'
 STATE_FILE = 'state.sqlite3'
 
@@ -299,6 +304,9 @@ def sync(args):
                     print(f'Inspected {scanned} objects', flush=True)
                 if not name or Path(name).suffix.lower() not in MEDIA or not size:
                     continue
+                if Path(name).suffix.lower() not in PHOTO_FORMATS[args.photo_format] \
+                        and not args.file:
+                    continue
                 if args.file and name.casefold() != args.file.casefold():
                     continue
                 matched = True
@@ -330,7 +338,8 @@ def sync(args):
                     path, created = publish(partial, folder / name, sha256)
                     catalog.staged(key, path.resolve(), sha256, sha1)
                 except BaseException as exc:
-                    catalog.failed(key, f'{type(exc).__name__}: {exc}')
+                    catalog.failed(key, 'interrupted' if isinstance(exc, KeyboardInterrupt)
+                                   else f'{type(exc).__name__}: {exc}')
                     raise
                 elapsed = time.monotonic() - start
                 if not created:
@@ -376,7 +385,24 @@ def run_immich(args):
         catalog.close()
 
 
+def _terminate(signum, frame):
+    raise KeyboardInterrupt
+
+
 def main():
+    """Run the CLI; Ctrl-C and SIGTERM stop it cleanly with exit code 130."""
+    previous = signal.signal(signal.SIGTERM, _terminate)
+    try:
+        _main()
+    except KeyboardInterrupt:
+        print('Interrupted. Incomplete downloads are kept as .part files and pending uploads '
+              'stay pending; both are retried on the next run.', file=sys.stderr, flush=True)
+        sys.exit(130)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--ip', help='Camera IP address (required unless only uploading/checking)')
     parser.add_argument('--data-dir', type=Path, default=Path('data'),
@@ -387,6 +413,9 @@ def main():
     parser.add_argument('--limit', type=int, default=0, help='Inspect at most N handles per storage; 0 = all')
     parser.add_argument('--file', help='Download only a given filename')
     parser.add_argument('--list', action='store_true', help='List metadata without downloading')
+    parser.add_argument('--photo-format', choices=sorted(PHOTO_FORMATS), default='both',
+                        help='Which photos to download: JPEG, RAW (CR2/CR3) or both (default); '
+                             'videos are always included')
     parser.add_argument('--min-free-gb', type=float, default=2.0,
                         help='Stop downloading before free space under --output drops below this (default: 2)')
     immich_group = parser.add_argument_group('Immich upload')

@@ -11,6 +11,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import socket
 import struct
 import sys
@@ -52,7 +53,8 @@ class CameraTestCase(unittest.TestCase):
 
     def args(self, **overrides):
         values = dict(ip='127.0.0.1', guid=TEST_GUID, name=TEST_NAME, output=self.output,
-                      data_dir=self.data, limit=0, file=None, list=False, min_free_gb=0)
+                      data_dir=self.data, limit=0, file=None, list=False, min_free_gb=0,
+                      photo_format='both')
         values.update(overrides)
         return argparse.Namespace(**values)
 
@@ -165,6 +167,23 @@ class DownloadTests(CameraTestCase):
         self.run_sync(fake, file='mvi_0002.mp4')
         self.assertEqual(list(self.files()), [f'{STORAGE:08x}-90000001/20261202/MVI_0002.MP4'])
         self.assertEqual(fake.opcodes.count(0x1009), 1)
+
+    def test_photo_format_selects_jpeg_or_raw_and_keeps_videos(self):
+        for choice, photo in (('jpeg', 'IMG_0001.JPG'), ('raw', 'IMG_0001.CR2')):
+            with self.subTest(choice=choice):
+                shutil.rmtree(self.output, ignore_errors=True)
+                shutil.rmtree(self.data, ignore_errors=True)
+                fake = FakeCamera(sample_objects())
+                self.run_sync(fake, photo_format=choice)
+                self.assertEqual(sorted(Path(f).name for f in self.files()),
+                                 sorted([photo, 'MVI_0002.MP4']))
+                self.assertEqual(fake.opcodes.count(0x1009), 2)
+                self.assert_read_only(fake)
+
+    def test_photo_format_does_not_block_an_explicit_file(self):
+        fake = FakeCamera(sample_objects())
+        self.run_sync(fake, photo_format='jpeg', file='IMG_0001.CR2')
+        self.assertEqual([Path(f).name for f in self.files()], ['IMG_0001.CR2'])
 
     def test_limit_inspects_highest_handles_first(self):
         fake = FakeCamera(sample_objects())
@@ -459,6 +478,42 @@ class CliTests(CameraTestCase):
         self.assertEqual(cm.exception.code, 1)
         self.assertIn('--guid differs', err.getvalue())
         connect.assert_not_called()
+
+    def interrupted_run(self, interrupt):
+        real_download = eos_sync.download
+
+        def download(camera, handle, size, path):
+            path.with_name(path.name + '.part').write_bytes(b'partial')
+            interrupt()
+            return real_download(camera, handle, size, path)
+
+        fake = FakeCamera(sample_objects())
+        with mock.patch.object(eos_sync, 'download', download):
+            code, out = self.run_main(fake, '--ip', '127.0.0.1', '--data-dir', str(self.data),
+                                      '--guid', TEST_GUID, '--output', str(self.output))
+        self.assertEqual(code, 130, out)
+        self.assertIn('Interrupted', out)
+        self.assertNotIn('Traceback', out)
+        self.assert_read_only(fake)
+        published = [p for p in self.output.rglob('*') if p.is_file() and p.suffix != '.part']
+        self.assertEqual(published, [])
+        self.assertEqual(len(list(self.output.rglob('*.part'))), 1)
+        self.assertEqual([(r['state'], r['error']) for r in self.catalog_rows().values()],
+                         [('failed', 'interrupted')])
+        self.assertIs(signal.getsignal(signal.SIGTERM), self.sigterm_before)
+
+    def test_ctrl_c_stops_cleanly_and_keeps_part_file(self):
+        self.sigterm_before = signal.getsignal(signal.SIGTERM)
+
+        def interrupt():
+            raise KeyboardInterrupt
+
+        self.interrupted_run(interrupt)
+
+    @unittest.skipUnless(hasattr(signal, 'SIGTERM') and os.name == 'posix', 'POSIX signals')
+    def test_sigterm_stops_cleanly_and_keeps_part_file(self):
+        self.sigterm_before = signal.getsignal(signal.SIGTERM)
+        self.interrupted_run(lambda: os.kill(os.getpid(), signal.SIGTERM))
 
 
 if __name__ == '__main__':
