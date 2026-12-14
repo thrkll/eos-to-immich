@@ -1,0 +1,10 @@
+# Private development data: pairing identity, baseline copy, test downloads
+local/
+downloads/
+*.part
+*.log
+*.env
+*.sqlite
+*.sqlite3
+__pycache__/
+*.pyc
