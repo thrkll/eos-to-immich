@@ -1,5 +1,5 @@
 FROM python:3.12-slim
 WORKDIR /app
-COPY eos_sync.py .
+COPY eos_sync.py catalog.py ./
 ENTRYPOINT ["python", "-u", "/app/eos_sync.py"]
 CMD ["--output", "/downloads"]

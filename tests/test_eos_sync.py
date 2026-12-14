@@ -4,9 +4,13 @@ These run against tests/fake_camera.py only; they are not hardware results.
 """
 import argparse
 import contextlib
+import errno
+import hashlib
+import sqlite3
 import io
 import json
 import os
+import shutil
 import socket
 import struct
 import sys
@@ -44,10 +48,11 @@ class CameraTestCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.output = Path(tmp.name) / 'out'
+        self.data = Path(tmp.name) / 'data'
 
     def args(self, **overrides):
         values = dict(ip='127.0.0.1', guid=TEST_GUID, name=TEST_NAME, output=self.output,
-                      limit=0, file=None, list=False)
+                      data_dir=self.data, limit=0, file=None, list=False, min_free_gb=0)
         values.update(overrides)
         return argparse.Namespace(**values)
 
@@ -71,6 +76,14 @@ class CameraTestCase(unittest.TestCase):
 
     def assert_read_only(self, fake):
         self.assertLessEqual(set(fake.opcodes), READ_ONLY_OPS)
+
+    def catalog_rows(self):
+        db = sqlite3.connect(str(self.data / 'state.sqlite3'))
+        db.row_factory = sqlite3.Row
+        try:
+            return {r['filename']: dict(r) for r in db.execute('SELECT * FROM assets')}
+        finally:
+            db.close()
 
     def files(self):
         if not self.output.exists():
@@ -173,6 +186,9 @@ class FailureTests(CameraTestCase):
         self.assertIn(part_name + '.part', names, 'partial download not retained')
         self.assertNotIn(0x1003, fake.opcodes)
         self.assert_read_only(fake)
+        row = self.catalog_rows()[part_name]
+        self.assertEqual(row['state'], 'failed')
+        self.assertTrue(row['error'])
 
     def test_short_transfer_keeps_part_file(self):
         fake = FakeCamera(sample_objects(), faults={(0x1009, 0x12): 'short'})
@@ -205,15 +221,18 @@ class FailureTests(CameraTestCase):
         with self.assertRaisesRegex(RuntimeError, r'PTP 0x1008: response 0x2002'):
             self.run_sync(fake)
 
-    def test_existing_file_with_different_size_is_not_overwritten(self):
+    def test_different_existing_file_is_kept_and_original_saved_beside_it(self):
         objects = sample_objects()
         target = self.output / f'{STORAGE:08x}-90000001' / '20261201' / 'IMG_0001.CR2'
         target.parent.mkdir(parents=True)
         target.write_bytes(b'different')
-        fake = FakeCamera(objects)
-        with self.assertRaises(FileExistsError):
-            self.run_sync(fake)
+        out = self.run_sync(FakeCamera(objects))
         self.assertEqual(target.read_bytes(), b'different')
+        digest = hashlib.sha256(objects[0x12].data).hexdigest()
+        saved = target.with_name(f'IMG_0001~{digest[:8]}.CR2')
+        self.assertEqual(saved.read_bytes(), objects[0x12].data)
+        self.assertIn('WARNING: a different file already exists', out)
+        self.assertEqual(self.catalog_rows()['IMG_0001.CR2']['path'], str(saved.resolve()))
 
     def test_unsafe_filename_is_rejected(self):
         for name in ('../X.JPG', 'sub/X.JPG', 'A\\B.JPG'):
@@ -223,6 +242,95 @@ class FailureTests(CameraTestCase):
                 with self.assertRaises(ValueError):
                     self.run_sync(fake)
                 self.assertNotIn(0x1009, fake.opcodes)
+
+
+class StagingTests(CameraTestCase):
+    def test_catalog_records_staged_originals_with_sha256(self):
+        objects = sample_objects()
+        self.run_sync(FakeCamera(objects))
+        rows = self.catalog_rows()
+        self.assertEqual(set(rows), {'IMG_0001.JPG', 'IMG_0001.CR2', 'MVI_0002.MP4'})
+        for handle in (0x11, 0x12, 0x13):
+            obj = objects[handle]
+            row = rows[obj.name]
+            self.assertEqual(row['state'], 'staged')
+            self.assertEqual(row['sha256'], hashlib.sha256(obj.data).hexdigest())
+            self.assertEqual(Path(row['path']).read_bytes(), obj.data)
+            self.assertEqual((row['storage_id'], row['size'], row['capture_date']),
+                             (STORAGE, len(obj.data), obj.date))
+        self.assertFalse(list(self.output.rglob('*.part')))
+
+    def test_list_mode_creates_no_state(self):
+        self.run_sync(FakeCamera(sample_objects()), list=True)
+        self.assertFalse(self.data.exists())
+
+    def test_failed_download_is_retried_on_next_run(self):
+        objects = sample_objects()
+        with self.assertRaises(ConnectionError):
+            self.run_sync(FakeCamera(objects, faults={(0x1009, 0x12): 'drop'}))
+        out = self.run_sync(FakeCamera(objects))
+        self.assertIn('2 downloaded, 1 already present', out)  # MP4 kept from run 1
+        self.assertEqual(self.catalog_rows()['IMG_0001.CR2']['state'], 'staged')
+        self.assertFalse(list(self.output.rglob('*.part')))
+
+    def test_identical_file_without_record_is_adopted_not_overwritten(self):
+        """Covers a crash after publishing but before the catalog update."""
+        objects = sample_objects()
+        target = self.output / f'{STORAGE:08x}-90000001' / '20261201' / 'IMG_0001.CR2'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(objects[0x12].data)
+        mtime = target.stat().st_mtime_ns
+        out = self.run_sync(FakeCamera(objects))
+        self.assertIn('Already present (identical content)', out)
+        self.assertEqual(target.stat().st_mtime_ns, mtime)
+        self.assertEqual(self.catalog_rows()['IMG_0001.CR2']['state'], 'staged')
+        self.assertEqual(len(self.files()), 3)
+
+    def test_recorded_file_is_not_downloaded_again_even_if_moved(self):
+        objects = sample_objects()
+        self.run_sync(FakeCamera(objects))
+        for path in list(self.output.rglob('*')):
+            if path.is_file():
+                path.unlink()
+        fake = FakeCamera(objects)
+        out = self.run_sync(fake)
+        self.assertNotIn(0x1009, fake.opcodes)
+        self.assertIn('0 downloaded, 3 already present', out)
+
+    def test_changed_object_with_same_name_is_a_new_asset(self):
+        objects = sample_objects()
+        self.run_sync(FakeCamera(objects))
+        objects[0x11] = Obj('IMG_0001.JPG', os.urandom(1200), date='20261201T101500')
+        out = self.run_sync(FakeCamera(objects))
+        self.assertIn('1 downloaded, 2 already present', out)
+        folder = self.output / f'{STORAGE:08x}-90000001' / '20261201'
+        self.assertEqual(len(list(folder.glob('IMG_0001*.JPG'))), 2)
+
+    def test_filesystem_without_hard_links_still_publishes(self):
+        objects = sample_objects()
+        with mock.patch.object(eos_sync.os, 'link', side_effect=OSError(errno.EPERM, 'no links')):
+            self.run_sync(FakeCamera(objects))
+        self.assertEqual(sorted(self.files().values()),
+                         sorted(objects[h].data for h in (0x11, 0x12, 0x13)))
+        self.assertFalse(list(self.output.rglob('*.part')))
+
+    def test_low_disk_space_stops_cleanly_before_downloading(self):
+        fake = FakeCamera(sample_objects())
+        usage = shutil.disk_usage(tempfile.gettempdir())._replace(free=10_000)
+        with mock.patch.object(eos_sync.shutil, 'disk_usage', return_value=usage), \
+                self.assertRaisesRegex(OSError, 'Stopped downloading'):
+            self.run_sync(fake, min_free_gb=0)
+        self.assertNotIn(0x1009, fake.opcodes)
+        self.assertEqual(fake.opcodes[-1], 0x1003)  # session still closed gracefully
+        self.assertEqual(self.files(), {})
+
+    def test_min_free_margin_is_applied(self):
+        fake = FakeCamera(sample_objects())
+        usage = shutil.disk_usage(tempfile.gettempdir())._replace(free=3 * 1024 ** 3)
+        with mock.patch.object(eos_sync.shutil, 'disk_usage', return_value=usage), \
+                self.assertRaisesRegex(OSError, 'less than 3 GiB'):
+            self.run_sync(fake, min_free_gb=3)
+        self.assertNotIn(0x1009, fake.opcodes)
 
 
 class ParserTests(unittest.TestCase):

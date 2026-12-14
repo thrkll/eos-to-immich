@@ -54,6 +54,14 @@ python3 eos_sync.py --ip CAMERA_IP --limit 20 --file IMG_0001.JPG --output ./dow
 
 Substitute a filename from the listing. Numeric handles are not guaranteed chronological. Omit `--limit` only when a full scan is intended. Avoid committing downloads, logs, state or secrets.
 
+How downloads are kept safe:
+
+- Each original is streamed to a `.part` file, flushed to disk, checked against the camera's reported size, then published atomically under `OUTPUT/<storage>-<folder>/<YYYYMMDD>/<filename>`. A failed transfer leaves its `.part` file and is retried from the start on the next run.
+- `data/state.sqlite3` records every downloaded original (camera location, name, size, capture date, SHA-256 and local path). Later runs skip recorded files, even if you have since moved them out of the output folder.
+- Existing files are never overwritten. An identical file already at the target path is adopted. If a different file is there, the new original is saved beside it as `<name>~<sha8>.<ext>` and a warning is printed.
+- Downloading stops cleanly, and the camera session is closed, if free space under the output folder would drop below `--min-free-gb` (default 2).
+- The camera may refuse a new connection right after a session ends; switching it off and on again clears this.
+
 ## Planned deployment
 
 One small Python process, one optional Docker container, persistent state/staging volume, an Immich API key, and an optional local-network status page. Direct uploads are the primary integration. External libraries and plain directories are alternatives. Configuration and container image publishing are not implemented yet.

@@ -1,19 +1,36 @@
 #!/usr/bin/env python3
 """Minimal read-only Canon PTP/IP file downloader. Python 3.9+."""
 import argparse
+import errno
+import hashlib
 import io
 import json
 import os
+import shutil
 import socket
+import sqlite3
 import struct
 import time
 import uuid
 from pathlib import Path
 
+from catalog import Catalog
+
 NAME = 'EOS-Immich'
 OK = 0x2001
 MEDIA = {'.jpg', '.jpeg', '.cr2', '.cr3', '.mp4', '.mov'}
 IDENTITY_FILE = 'identity.json'
+STATE_FILE = 'state.sqlite3'
+
+
+def fsync_dir(path):
+    """Make a rename/link in directory `path` durable (no-op where unsupported)."""
+    if hasattr(os, 'O_DIRECTORY'):
+        fd = os.open(path, os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def load_identity(data_dir, guid=None, name=None):
@@ -55,12 +72,7 @@ def load_identity(data_dir, guid=None, name=None):
         os.link(temp, path)  # fails instead of overwriting an existing identity
     finally:
         temp.unlink()
-    if hasattr(os, 'O_DIRECTORY'):
-        dir_fd = os.open(path.parent, os.O_DIRECTORY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
+    fsync_dir(path.parent)
     origin = 'Saved given' if guid else 'Created new'
     print(f'{origin} client identity "{identity["name"]}" in {path}', flush=True)
     return identity['guid'], identity['name']
@@ -201,9 +213,73 @@ def metadata(data):
     return name, size, parent, date
 
 
+class HashingSink:
+    """File-like sink for Camera.op that hashes bytes as they are written."""
+
+    def __init__(self, target):
+        self.target, self.digest = target, hashlib.sha256()
+
+    def write(self, chunk):
+        self.digest.update(chunk)
+        return self.target.write(chunk)
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def download(camera, handle, size, path):
+    """Stream an original to `path`.part, flush it to disk and verify its length."""
+    partial = path.with_name(path.name + '.part')
+    with partial.open('wb') as target:
+        sink = HashingSink(target)
+        count = camera.op(0x1009, handle, sink=sink)
+        target.flush()
+        os.fsync(target.fileno())
+    if count != size:
+        raise ValueError(f'File size mismatch: {count} != {size}; retained {partial}')
+    return partial, sink.digest.hexdigest()
+
+
+def publish(partial, path, sha256):
+    """Atomically move a verified download into place without ever overwriting.
+
+    Returns (final_path, created). An identical existing file is adopted; a different
+    one is kept and the new original is published as `stem~<sha8>.ext`.
+    """
+    candidates = (path, path.with_name(f'{path.stem}~{sha256[:8]}{path.suffix}'))
+    for target in candidates:
+        if target.exists():
+            if file_sha256(target) == sha256:
+                partial.unlink()
+                return target, False
+            continue
+        try:
+            os.link(partial, target)  # fails rather than replacing a file
+        except FileExistsError:
+            raise
+        except OSError as exc:  # filesystems without hard links
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EXDEV) \
+                    or target.exists():
+                raise
+            os.replace(partial, target)
+        else:
+            partial.unlink()
+        fsync_dir(target.parent)
+        return target, True
+    raise FileExistsError(f'Different files already exist at {candidates[0]} and {candidates[1]}; '
+                          f'retained {partial}')
+
+
 def sync(args):
     camera = Camera(args.ip, args.guid, args.name)
-    success = False
+    catalog = None if args.list else Catalog(Path(args.data_dir) / STATE_FILE)
+    min_free = int(args.min_free_gb * 1024 ** 3)
+    success = low_disk = False
     downloaded = skipped = scanned = 0
     matched = False
     try:
@@ -228,40 +304,59 @@ def sync(args):
                     continue
                 if '/' in name or '\\' in name or name in ('.', '..'):
                     raise ValueError('Unsafe camera filename')
+                key = (storage, parent, name, size, date)
+                row = catalog.get(key)
+                if row is not None and row['state'] == 'staged':
+                    skipped += 1
+                    if args.file:
+                        print(f'Already downloaded: {row["path"]}', flush=True)
+                        break
+                    continue
                 # Folder identity prevents collisions when Canon wraps filenames.
                 date_key = ''.join(c for c in date[:8] if c.isascii() and c.isalnum()) or 'undated'
                 folder = args.output / f'{storage:08x}-{parent:08x}' / date_key
                 folder.mkdir(parents=True, exist_ok=True)
-                path = folder / name
-                if path.exists():
-                    if path.stat().st_size != size:
-                        raise FileExistsError(f'Existing file has different size: {path}')
-                    skipped += 1
-                    if args.file:
-                        print(f'Already downloaded: {path}', flush=True)
-                        break
-                    continue
-                partial = path.with_name(path.name + '.part')
+                if shutil.disk_usage(folder).free - size < min_free:
+                    low_disk = True
+                    break
                 print(f'Downloading {name}: {size / 1048576:.2f} MiB', flush=True)
+                catalog.downloading(key)
                 start = time.monotonic()
-                with partial.open('wb') as target:
-                    count = camera.op(0x1009, handle, sink=target)
-                if count != size:
-                    raise ValueError(f'File size mismatch: {count} != {size}; retained {partial}')
-                partial.replace(path)
+                try:
+                    partial, sha256 = download(camera, handle, size, folder / name)
+                    path, created = publish(partial, folder / name, sha256)
+                    catalog.staged(key, path.resolve(), sha256)
+                except BaseException as exc:
+                    catalog.failed(key, f'{type(exc).__name__}: {exc}')
+                    raise
                 elapsed = time.monotonic() - start
-                print(f'Saved {path} ({elapsed:.1f}s, {count / 1048576 / max(elapsed, .001):.2f} MiB/s)', flush=True)
-                downloaded += 1
+                if not created:
+                    print(f'Already present (identical content): {path}', flush=True)
+                    skipped += 1
+                else:
+                    if path.name != name:
+                        print(f'WARNING: a different file already exists at {folder / name}; '
+                              f'saved this original as {path.name}', flush=True)
+                    print(f'Saved {path} ({elapsed:.1f}s, {size / 1048576 / max(elapsed, .001):.2f} MiB/s)',
+                          flush=True)
+                    downloaded += 1
                 if args.file:
                     break
-            if args.file and matched and not args.list:
+            if low_disk or (args.file and matched and not args.list):
                 break
         if args.file and not matched:
             print('Requested file not found in inspected objects.', flush=True)
         success = True
         print(f'Finished: {scanned} inspected, {downloaded} downloaded, {skipped} already present', flush=True)
     finally:
-        camera.close(graceful=success)
+        try:
+            camera.close(graceful=success)
+        finally:
+            if catalog is not None:
+                catalog.close()
+    if low_disk:
+        raise OSError(f'Stopped downloading: less than {args.min_free_gb:g} GiB would remain free '
+                      f'under {args.output}')
 
 
 def main():
@@ -275,13 +370,17 @@ def main():
     parser.add_argument('--limit', type=int, default=0, help='Inspect at most N handles per storage; 0 = all')
     parser.add_argument('--file', help='Download only a given filename')
     parser.add_argument('--list', action='store_true', help='List metadata without downloading')
+    parser.add_argument('--min-free-gb', type=float, default=2.0,
+                        help='Stop downloading before free space under --output drops below this (default: 2)')
     args = parser.parse_args()
     if args.limit < 0:
         parser.error('--limit must be nonnegative')
+    if args.min_free_gb < 0:
+        parser.error('--min-free-gb must be nonnegative')
     try:
         args.guid, args.name = load_identity(args.data_dir, args.guid, args.name)
         sync(args)
-    except (OSError, ValueError, RuntimeError, struct.error) as exc:
+    except (OSError, ValueError, RuntimeError, struct.error, sqlite3.Error) as exc:
         parser.exit(1, f'FAILED: {exc}\n')
 
 
