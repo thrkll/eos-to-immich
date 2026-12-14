@@ -6,7 +6,7 @@ Automatic wireless backup from a Canon EOS camera to your self-hosted Immich lib
 
 No cables for routine transfers. No Canon software. No custom firmware. No third-party cloud service.
 
-> **Development status:** Hardware-tested camera downloader; automatic background synchronization, Immich uploads and web dashboard are planned, not implemented. This is not yet an install-and-forget release.
+> **Development status:** Hardware-tested camera downloader. Immich upload is implemented and tested against a simulated server only; verification against a real Immich instance is pending. Automatic background synchronization and the web dashboard are planned, not implemented. This is not yet an install-and-forget release.
 
 ## How it will work
 
@@ -61,6 +61,35 @@ How downloads are kept safe:
 - Existing files are never overwritten. An identical file already at the target path is adopted. If a different file is there, the new original is saved beside it as `<name>~<sha8>.<ext>` and a warning is printed.
 - Downloading stops cleanly, and the camera session is closed, if free space under the output folder would drop below `--min-free-gb` (default 2).
 - The camera may refuse a new connection right after a session ends; switching it off and on again clears this.
+
+### Upload to Immich
+
+Checked against the API of Immich v3.4.2. Create an API key in Immich (Account settings → API keys) with the `asset.upload` permission. Store it in the data directory, readable only by you, without putting it in your shell history:
+
+```sh
+(umask 077; read -rsp 'Immich API key: ' KEY; echo; printf '%s\n' "$KEY" > data/immich-api-key)
+```
+
+Check the connection and key without uploading anything:
+
+```sh
+python3 eos_sync.py --immich-url https://photos.example.com --immich-check
+```
+
+Download from the camera, then upload new originals after the camera session has closed:
+
+```sh
+python3 eos_sync.py --ip CAMERA_IP --output ./downloads --immich-url https://photos.example.com
+```
+
+Use `--upload-only` to retry pending uploads without contacting the camera. How uploads work:
+
+- Each staged original is re-hashed and must match its download checksum before upload. It is streamed from disk with its SHA-1 so Immich can detect duplicates.
+- A file Immich already has (checked by SHA-1 first) is recorded as `duplicate` and not uploaded again. Successful uploads record the Immich asset ID in `data/state.sqlite3`.
+- Network errors, timeouts and HTTP 5xx are retried with backoff; a file that still fails stays pending for the next run. A rejected or invalid key stops the upload pass. A lost response is reconciled by Immich's checksum duplicate detection on retry.
+- Staged originals are never deleted. The upload runs after the camera session is closed, and even if the camera step failed.
+- The capture time sent to Immich comes from the camera. Without a time zone it is taken to be the server's local time; Immich normally prefers the time embedded in the file.
+- HTTPS certificates are verified. Plain `http://` URLs are refused unless `--immich-allow-http` is given, for a trusted LAN only. The API key is never logged.
 
 ## Planned deployment
 

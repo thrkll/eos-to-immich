@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal read-only Canon PTP/IP file downloader. Python 3.9+."""
+"""Read-only Canon EOS PTP/IP downloader with optional Immich upload. Python 3.9+."""
 import argparse
 import errno
 import hashlib
@@ -10,10 +10,12 @@ import shutil
 import socket
 import sqlite3
 import struct
+import sys
 import time
 import uuid
 from pathlib import Path
 
+import immich
 from catalog import Catalog
 
 NAME = 'EOS-Immich'
@@ -217,10 +219,11 @@ class HashingSink:
     """File-like sink for Camera.op that hashes bytes as they are written."""
 
     def __init__(self, target):
-        self.target, self.digest = target, hashlib.sha256()
+        self.target, self.digest, self.sha1 = target, hashlib.sha256(), hashlib.sha1()
 
     def write(self, chunk):
         self.digest.update(chunk)
+        self.sha1.update(chunk)
         return self.target.write(chunk)
 
 
@@ -242,7 +245,7 @@ def download(camera, handle, size, path):
         os.fsync(target.fileno())
     if count != size:
         raise ValueError(f'File size mismatch: {count} != {size}; retained {partial}')
-    return partial, sink.digest.hexdigest()
+    return partial, sink.digest.hexdigest(), sink.sha1.hexdigest()
 
 
 def publish(partial, path, sha256):
@@ -323,9 +326,9 @@ def sync(args):
                 catalog.downloading(key)
                 start = time.monotonic()
                 try:
-                    partial, sha256 = download(camera, handle, size, folder / name)
+                    partial, sha256, sha1 = download(camera, handle, size, folder / name)
                     path, created = publish(partial, folder / name, sha256)
-                    catalog.staged(key, path.resolve(), sha256)
+                    catalog.staged(key, path.resolve(), sha256, sha1)
                 except BaseException as exc:
                     catalog.failed(key, f'{type(exc).__name__}: {exc}')
                     raise
@@ -359,11 +362,25 @@ def sync(args):
                       f'under {args.output}')
 
 
+def run_immich(args):
+    """Upload pass, independent of the camera session. Returns number of failed files."""
+    client = immich.ImmichClient(args.immich_url, immich.read_api_key(args.immich_key_file),
+                                 allow_http=args.immich_allow_http)
+    catalog = Catalog(Path(args.data_dir) / STATE_FILE)
+    try:
+        if args.immich_check:
+            immich.check(catalog, client)
+            return 0
+        return immich.upload_pending(catalog, client)[2]
+    finally:
+        catalog.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--ip', required=True, help='Camera IP address')
+    parser.add_argument('--ip', help='Camera IP address (required unless only uploading/checking)')
     parser.add_argument('--data-dir', type=Path, default=Path('data'),
-                        help='Persistent state directory holding the client identity (default: ./data)')
+                        help='Persistent state directory: client identity, catalog, API key (default: ./data)')
     parser.add_argument('--guid', help='Use this client GUID on first run, e.g. an existing pairing (keep private)')
     parser.add_argument('--name', help=f'Client name shown on the camera on first run (default: {NAME})')
     parser.add_argument('--output', type=Path, default=Path('downloads'))
@@ -372,16 +389,46 @@ def main():
     parser.add_argument('--list', action='store_true', help='List metadata without downloading')
     parser.add_argument('--min-free-gb', type=float, default=2.0,
                         help='Stop downloading before free space under --output drops below this (default: 2)')
+    immich_group = parser.add_argument_group('Immich upload')
+    immich_group.add_argument('--immich-url', help='Immich base URL, e.g. https://photos.example.com; '
+                                                   'enables uploading staged originals after the camera session')
+    immich_group.add_argument('--immich-key-file', type=Path,
+                              help='File containing the Immich API key (default: DATA_DIR/immich-api-key)')
+    immich_group.add_argument('--immich-allow-http', action='store_true',
+                              help='Allow a plain http:// Immich URL (trusted LAN only)')
+    immich_group.add_argument('--upload-only', action='store_true',
+                              help='Skip the camera; only upload already staged originals')
+    immich_group.add_argument('--immich-check', action='store_true',
+                              help='Skip the camera; verify URL and key and report pending uploads without uploading')
     args = parser.parse_args()
     if args.limit < 0:
         parser.error('--limit must be nonnegative')
     if args.min_free_gb < 0:
         parser.error('--min-free-gb must be nonnegative')
-    try:
-        args.guid, args.name = load_identity(args.data_dir, args.guid, args.name)
-        sync(args)
-    except (OSError, ValueError, RuntimeError, struct.error, sqlite3.Error) as exc:
-        parser.exit(1, f'FAILED: {exc}\n')
+    use_camera = not (args.upload_only or args.immich_check)
+    if use_camera and not args.ip:
+        parser.error('--ip is required unless --upload-only or --immich-check is given')
+    if (args.upload_only or args.immich_check) and not args.immich_url:
+        parser.error('--upload-only and --immich-check need --immich-url')
+    if args.immich_key_file is None:
+        args.immich_key_file = args.data_dir / 'immich-api-key'
+    failures = []
+    if use_camera:
+        try:
+            args.guid, args.name = load_identity(args.data_dir, args.guid, args.name)
+            sync(args)
+        except (OSError, ValueError, RuntimeError, struct.error, sqlite3.Error) as exc:
+            print(f'FAILED: {exc}', file=sys.stderr, flush=True)
+            failures.append('camera')
+    if args.immich_url and not args.list:
+        try:
+            if run_immich(args):
+                failures.append('upload')
+        except (immich.ImmichError, OSError, ValueError, sqlite3.Error) as exc:
+            print(f'FAILED: Immich: {exc}', file=sys.stderr, flush=True)
+            failures.append('immich')
+    if failures:
+        parser.exit(1)
 
 
 if __name__ == '__main__':
