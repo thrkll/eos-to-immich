@@ -331,9 +331,9 @@ def sync(args):
                     low_disk = True
                     break
                 print(f'Downloading {name}: {size / 1048576:.2f} MiB', flush=True)
-                catalog.downloading(key)
                 start = time.monotonic()
                 try:
+                    catalog.downloading(key)
                     partial, sha256, sha1 = download(camera, handle, size, folder / name)
                     path, created = publish(partial, folder / name, sha256)
                     catalog.staged(key, path.resolve(), sha256, sha1)

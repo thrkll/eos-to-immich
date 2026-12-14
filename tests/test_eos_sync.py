@@ -502,6 +502,21 @@ class CliTests(CameraTestCase):
                          [('failed', 'interrupted')])
         self.assertIs(signal.getsignal(signal.SIGTERM), self.sigterm_before)
 
+    def test_ctrl_c_before_transfer_is_recorded_as_interrupted(self):
+        real_downloading = eos_sync.Catalog.downloading
+
+        def downloading(catalog, key):
+            real_downloading(catalog, key)
+            raise KeyboardInterrupt
+
+        fake = FakeCamera(sample_objects())
+        with mock.patch.object(eos_sync.Catalog, 'downloading', downloading):
+            code, out = self.run_main(fake, '--ip', '127.0.0.1', '--data-dir', str(self.data),
+                                      '--guid', TEST_GUID, '--output', str(self.output))
+        self.assertEqual(code, 130, out)
+        self.assertEqual([(r['state'], r['error']) for r in self.catalog_rows().values()],
+                         [('failed', 'interrupted')])
+
     def test_ctrl_c_stops_cleanly_and_keeps_part_file(self):
         self.sigterm_before = signal.getsignal(signal.SIGTERM)
 
