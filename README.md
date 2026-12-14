@@ -6,7 +6,7 @@ Automatic wireless backup from a Canon EOS camera to your self-hosted Immich lib
 
 No cables for routine transfers. No Canon software. No custom firmware. No third-party cloud service.
 
-> **Development status:** Hardware-tested camera downloader. Immich upload is implemented and verified with a small test set on a real Immich v3.4.2 server; an unreachable server, a wrong key, network loss and interruption mid-upload were also checked against that server. Automatic background synchronization and the web dashboard are planned, not implemented. This is not yet an install-and-forget release.
+> **Development status:** Hardware-tested camera downloader. Immich upload is implemented and verified with a small test set on a real Immich v3.4.2 server; an unreachable server, a wrong key, network loss and interruption mid-upload were also checked against that server. Automatic background synchronization (watch mode) is implemented and tested in simulation only; the web dashboard is planned, not implemented. This is not yet an install-and-forget release.
 
 ## How it will work
 
@@ -28,7 +28,7 @@ MOV downloads and files larger than 4 GiB are untested.
 
 ## Run the downloader
 
-`eos_sync.py` needs Python 3.9+ and no third-party packages. It is currently a one-shot **local downloader**, not an Immich uploader or daemon.
+`eos_sync.py` needs Python 3.9+ and no third-party packages. It runs once by default; `--watch` keeps it running (see below).
 
 ### Pair the camera (first run)
 
@@ -103,6 +103,24 @@ By default uploads only appear in the Immich timeline. Add `--immich-day-albums`
 - The album is one of your own albums with exactly that name, or is created on first use. Its ID is remembered in `data/state.sqlite3`, so later photos from that day still go into it if you rename it. If you delete it, a new album is created for that day's next new photos. Photos already in it, or that you removed from it, are left alone.
 - Turning the option on also files originals uploaded earlier by this tool.
 - If adding to an album fails, the upload itself still counts. The album step is retried on the next run, and the run exits with code 1.
+
+## Watch mode (experimental)
+
+Tested with simulated announcements only; not yet verified on the camera.
+
+```sh
+python3 eos_sync.py --watch --ip CAMERA_IP --output ./downloads --immich-url https://photos.example.com
+```
+
+Watch mode keeps running and syncs every time the camera's Wi-Fi comes on (switching it on, or waking it with a half-press):
+
+- It only listens. In smartphone mode the camera announces itself on the LAN (UPnP SSDP, UDP multicast to port 1900) each time its Wi-Fi comes up. Nothing is sent to the camera until it does, so watch mode cannot keep it awake. The host must receive that multicast: allow inbound UDP 1900 from the camera in any firewall, and use host networking in a container.
+- Each wake gets one session: wait 3 seconds, download, close the session, then run the Immich upload pass (if `--immich-url` is given). Further announcements from the same wake are ignored.
+- A failed connection is retried at most 3 times per wake, at least 20 seconds apart (the camera refuses new sessions for about 15 seconds after one ends). After that it waits for the next wake.
+- On start it tries once straight away, in case the camera is already awake.
+- Only one process at a time can use a data directory (`DATA_DIR/lock`), in watch and one-shot mode alike.
+- Ctrl-C or SIGTERM stops it cleanly with exit code 130, as in one-shot mode.
+- Each sync currently reads every file's details on the card (about 2 minutes for 5,587 files on an EOS 80D). Shooting while a session is open worked normally on the 80D.
 
 ## Planned deployment
 

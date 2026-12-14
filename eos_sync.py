@@ -17,6 +17,7 @@ import uuid
 from pathlib import Path
 
 import immich
+import watch
 from catalog import Catalog
 
 NAME = 'EOS-Immich'
@@ -421,6 +422,9 @@ def _main():
                              'videos are always included')
     parser.add_argument('--min-free-gb', type=float, default=2.0,
                         help='Stop downloading before free space under --output drops below this (default: 2)')
+    parser.add_argument('--watch', action='store_true',
+                        help='Keep running: sync each time the camera announces itself on the LAN '
+                             '(SSDP, listen only; nothing is sent until it does), then upload')
     immich_group = parser.add_argument_group('Immich upload')
     immich_group.add_argument('--immich-url', help='Immich base URL, e.g. https://photos.example.com; '
                                                    'enables uploading staged originals after the camera session')
@@ -447,24 +451,57 @@ def _main():
         parser.error('--upload-only and --immich-check need --immich-url')
     if args.immich_key_file is None:
         args.immich_key_file = args.data_dir / 'immich-api-key'
-    failures = []
-    if use_camera:
-        try:
-            args.guid, args.name = load_identity(args.data_dir, args.guid, args.name)
-            sync(args)
-        except (OSError, ValueError, RuntimeError, struct.error, sqlite3.Error) as exc:
-            print(f'FAILED: {exc}', file=sys.stderr, flush=True)
+    if args.watch and (args.list or args.file or not use_camera):
+        parser.error('--watch cannot be combined with --list, --file, --upload-only or --immich-check')
+    lock = watch.InstanceLock(args.data_dir)
+    try:
+        lock.__enter__()
+    except (RuntimeError, OSError) as exc:
+        print(f'FAILED: {exc}', file=sys.stderr, flush=True)
+        parser.exit(1)
+    try:
+        if args.watch:
+            run_watch(args)
+            return
+        failures = []
+        if use_camera and not camera_pass(args):
             failures.append('camera')
-    if args.immich_url and not args.list:
-        try:
-            if run_immich(args):
-                failures.append('upload')
-        except (immich.ImmichError, OSError, ValueError, sqlite3.Error) as exc:
-            print(f'FAILED: Immich: {exc}', file=sys.stderr, flush=True)
-            failures.append('immich')
+        if args.immich_url and not args.list and not upload_pass(args):
+            failures.append('upload')
+    finally:
+        lock.__exit__()
     if failures:
         parser.exit(1)
 
+
+def camera_pass(args):
+    """One camera session. Returns True on success; failures are reported, not raised."""
+    try:
+        args.guid, args.name = load_identity(args.data_dir, args.guid, args.name)
+        sync(args)
+        return True
+    except (OSError, ValueError, RuntimeError, struct.error, sqlite3.Error) as exc:
+        print(f'FAILED: {exc}', file=sys.stderr, flush=True)
+        return False
+
+
+def upload_pass(args):
+    """One Immich pass. Returns True when every file was uploaded or already present."""
+    try:
+        return not run_immich(args)
+    except (immich.ImmichError, OSError, ValueError, sqlite3.Error) as exc:
+        print(f'FAILED: Immich: {exc}', file=sys.stderr, flush=True)
+        return False
+
+
+def run_watch(args):
+    """Sync on every camera wake until Ctrl-C/SIGTERM (handled by main())."""
+    sock = watch.open_listener()
+    try:
+        upload = (lambda: upload_pass(args)) if args.immich_url else (lambda: None)
+        watch.Watcher(args.ip, lambda: camera_pass(args), upload, watch.receiver(sock)).run()
+    finally:
+        sock.close()
 
 if __name__ == '__main__':
     main()
