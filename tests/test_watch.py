@@ -38,7 +38,7 @@ def notify(nts, nt='upnp:rootdevice'):
 
 
 def wake(port, ip=CAMERA):
-    """One camera wake as observed: byebye burst, then alive burst, same source port."""
+    """One camera wake as observed: byebye burst, then alive burst, from one source port."""
     return [(notify('ssdp:byebye'), (ip, port))] * 3 + [(notify('ssdp:alive'), (ip, port))] * 4
 
 
@@ -122,7 +122,7 @@ class TriggerTests(WatcherHarness):
         self.assertEqual(self.uploads, [])
 
     def test_repeat_alive_from_the_same_wake_does_not_resync(self):
-        # e.g. the camera re-announcing after our session closed: must not loop
+        # an alive with no byebye before it belongs to the wake already handled
         events = [(1, p) for p in wake(54934)] + [(300, (notify('ssdp:alive'), (CAMERA, 54934)))]
         w = self.make(events)
         self.run_watcher(w)
@@ -158,10 +158,38 @@ class TriggerTests(WatcherHarness):
                 self.assertEqual(len(self.uploads), 1)
                 self.assertEqual(sum('re-announced' in m for m in self.logs), 1)
 
+    def test_wake_from_the_same_port_syncs(self):
+        # hardware 2026-12-14 17:35-17:44: power-on, off/on 31 s after the close and a
+        # half-press wake all came from one source port; the old same-port rule ignored them
+        events = []
+        for delay in (5, 31, 530):
+            events += [(delay, wake(54911)[0])] + [(0.1, p) for p in wake(54911)[1:]]
+        w = self.make(events)
+        self.run_watcher(w)
+        self.assertEqual(len(self.sessions), 3)
+        self.assertEqual(len(self.uploads), 3)
+
+    def test_power_on_31_s_after_a_close_syncs(self):
+        events = [(0, p) for p in wake(54911)]
+        events += [(31, wake(54911)[0])] + [(0.1, p) for p in wake(54911)[1:]]
+        w = self.make(events)
+        self.run_watcher(w)
+        self.assertEqual(len(self.sessions), 2)
+
+    def test_only_the_first_wake_after_a_session_can_be_a_reannounce(self):
+        # re-announce 11 s after the close, then the user wakes it 5 s later: sync
+        events = [(0, p) for p in wake(54912)]
+        events += [(11, wake(54913)[0])] + [(0.1, p) for p in wake(54913)[1:]]
+        events += [(5, wake(54914)[0])] + [(0.1, p) for p in wake(54914)[1:]]
+        w = self.make(events)
+        self.run_watcher(w)
+        self.assertEqual(len(self.sessions), 2)
+        self.assertEqual(sum('re-announced' in m for m in self.logs), 1)
+
     def test_real_wake_after_reannounce_window_syncs(self):
-        # re-announce, camera sleeps (~57 s idle), user wakes it later from a new port
+        # re-announce, camera sleeps (~57 s idle), user wakes it later
         events = [(1, p) for p in wake(54916)]
-        events += [(15, p) for p in wake(54917)[3:4]]
+        events += [(15, wake(54917)[0])] + [(0.1, p) for p in wake(54917)[1:]]
         events += [(120, wake(54918)[0])] + [(0.1, p) for p in wake(54918)[1:]]
         w = self.make(events)
         self.run_watcher(w)
@@ -175,12 +203,16 @@ class TriggerTests(WatcherHarness):
         self.assertEqual(len(self.sessions), 2)
 
     def test_reannounce_window_counts_from_the_end_of_the_session(self):
-        events = [(0, p) for p in wake(54934)]   # session ends at t0 + SETTLE
-        events += [(watch.REANNOUNCE - 1, wake(54935)[3])]   # inside: ignored
-        events += [(2, wake(54936)[3])]   # REANNOUNCE + 1 after the session: syncs
-        w = self.make(events)
-        self.run_watcher(w)
-        self.assertEqual(len(self.sessions), 2)
+        # the session ends at the last wake packet + SETTLE; the next wake's alive comes
+        # after its 3 byebyes, 0.1 s apart
+        for offset, sessions in ((-1, 1), (1, 2)):
+            with self.subTest(offset=offset):
+                events = [(0, p) for p in wake(54934)]
+                events += [(watch.REANNOUNCE + offset - 0.3, wake(54935)[0])]
+                events += [(0.1, p) for p in wake(54935)[1:]]
+                w = self.make(events)
+                self.run_watcher(w)
+                self.assertEqual(len(self.sessions), sessions)
 
     def test_failed_session_is_retried_cooldown_apart_then_given_up(self):
         w = self.make([(1, p) for p in wake(54934)], results=[False, False, False, True])

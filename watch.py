@@ -1,13 +1,15 @@
 """Watch mode: wait for the camera's SSDP announcement, then run one sync per wake.
 
 Hardware basis (EOS 80D, see docs/hardware-and-protocol.md): in smartphone mode the
-camera multicasts SSDP NOTIFY every time its Wi-Fi comes up, a byebye burst then
-ssdp:alive, each wake from a new UDP source port. Watch mode only listens; it sends
-the camera nothing until it announces itself, so it cannot keep the camera awake.
-The camera refuses new sessions for ~15 s after a clean close, hence COOLDOWN.
-After a session closes the camera also re-announces itself by itself, from a new
-source port, 11-20 s later (observed 5 times); an alive within REANNOUNCE of a
-completed session is therefore not treated as a wake, or watch mode would loop.
+camera multicasts SSDP NOTIFY every time its Wi-Fi comes up: a byebye burst, then
+an ssdp:alive burst. A wake is therefore the first alive after a byebye; the source
+port is no wake identity (it sometimes changes per wake, sometimes stays the same).
+Watch mode only listens; it sends the camera nothing until it announces itself, so
+it cannot keep the camera awake. The camera refuses new sessions for ~15 s after a
+clean close, hence COOLDOWN. After a session closes the camera also re-announces
+itself by itself 11-20 s later (observed 5 times), looking exactly like a wake; the
+first wake within REANNOUNCE of a completed session is therefore not synced, or
+watch mode would loop. A real power-on came 31 s after a close, hence 25 s.
 """
 import fcntl
 import os
@@ -20,7 +22,7 @@ SSDP_GROUP, SSDP_PORT = '239.255.255.250', 1900
 SETTLE = 3.0      # let the camera's Wi-Fi settle after it announces itself
 COOLDOWN = 20.0   # minimum gap after any session or attempt (camera needs ~15 s)
 ATTEMPTS = 3      # connection attempts per wake before waiting for the next one
-REANNOUNCE = 45.0 # an alive this soon after a completed session is the camera's own re-announce
+REANNOUNCE = 25.0 # the first wake this soon after a completed session is the camera's own re-announce
 
 
 def parse_notify(data):
@@ -103,8 +105,8 @@ class Watcher:
         self.log = log or (lambda msg: print(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {msg}', flush=True))
         self.settle, self.cooldown, self.attempts = settle, cooldown, attempts
         self.reannounce = reannounce
-        self.synced_at = None       # monotonic end of the last completed session
-        self.last_wake = None       # (ip, source port) of the last wake handled
+        self.synced_at = None       # monotonic end of the last completed session, until its re-announce
+        self.armed = True           # a byebye was seen since the last alive: the next alive is a new wake
         self.ready_at = 0.0         # no session before this monotonic time
         self.wakes = 0
 
@@ -138,15 +140,20 @@ class Watcher:
         if packet is None:
             return False
         data, source = packet[0], (packet[1][0], packet[1][1])
-        if source[0] != self.camera_ip or parse_notify(data) != 'ssdp:alive':
+        if source[0] != self.camera_ip:
             return False
-        if source == self.last_wake:
-            return False        # repeat announcement from the same wake
-        self.last_wake = source
-        if self.synced_at is not None and self.clock() - self.synced_at < self.reannounce:
+        nts = parse_notify(data)
+        if nts == 'ssdp:byebye':
+            self.armed = True
+            return False
+        if nts != 'ssdp:alive' or not self.armed:
+            return False        # not an announcement, or a repeat from the same wake
+        self.armed = False
+        synced_at, self.synced_at = self.synced_at, None   # only one re-announce per session
+        if synced_at is not None and self.clock() - synced_at < self.reannounce:
             # Only after a completed session: after a failed attempt a quick alive may be
             # the real power-on, and a missed retry is worse than one extra session.
-            self.log(f'Camera re-announced itself after our session (source port {source[1]}); not syncing')
+            self.log('Camera re-announced itself after our session; not syncing')
             return False
         self.log(f'Camera announced itself (source port {source[1]})')
         self._wait_until(self.clock() + self.settle)
