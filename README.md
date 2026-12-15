@@ -144,6 +144,14 @@ Watch mode keeps running and syncs every time the camera's Wi-Fi comes on (switc
 - Ctrl-C or SIGTERM stops it cleanly with exit code 130, as in one-shot mode.
 - A first full scan reads every file's details on the card (about 2 minutes for 5,587 files on an EOS 80D); later wakes read only new files and a few spot checks (see [Later scans](#later-scans)). Watch mode needs the `--backlog` decision too. Shooting while a session is open worked normally on the 80D.
 
+### Status page (optional)
+
+```sh
+python3 eos_sync.py --watch --ip CAMERA_IP --output ./downloads --dashboard-port 8765
+```
+
+With `--dashboard-port`, watch mode also serves a read-only page at `http://127.0.0.1:8765/` showing the camera state, card counts, download progress, upload totals, free space and recent activity. It refreshes every 4 seconds. The page only shows what the sync process last recorded: opening it never contacts the camera, the catalog or Immich, and it has no buttons. It listens on 127.0.0.1 only, so it can be opened on the computer running eos_sync, or from elsewhere through an SSH tunnel (`ssh -L 8765:127.0.0.1:8765 HOST`). It shows camera filenames. LAN access and Docker port publishing are not implemented yet. Tested with simulated data only; not yet shown with a real camera.
+
 ## Planned deployment
 
 One small Python process, one optional Docker container, persistent state/staging volume, an Immich API key, and an optional local-network status page. Direct uploads are the primary integration. External libraries and plain directories are alternatives. Configuration and container image publishing are not implemented yet.

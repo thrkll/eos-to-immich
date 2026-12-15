@@ -17,6 +17,7 @@ import time
 import uuid
 from pathlib import Path
 
+import dashboard
 import immich
 import status as status_mod
 import watch
@@ -569,6 +570,9 @@ def _main():
     parser.add_argument('--watch', action='store_true',
                         help='Keep running: sync each time the camera announces itself on the LAN '
                              '(SSDP, listen only; nothing is sent until it does), then upload')
+    parser.add_argument('--dashboard-port', type=int,
+                        help='With --watch: serve a read-only status page at http://127.0.0.1:PORT/ '
+                             '(this computer only; it never contacts the camera)')
     immich_group = parser.add_argument_group('Immich upload')
     immich_group.add_argument('--immich-url', help='Immich base URL, e.g. https://photos.example.com; '
                                                    'enables uploading staged originals after the camera session')
@@ -597,6 +601,10 @@ def _main():
         args.immich_key_file = args.data_dir / 'immich-api-key'
     if args.watch and (args.list or args.file or not use_camera):
         parser.error('--watch cannot be combined with --list, --file, --upload-only or --immich-check')
+    if args.dashboard_port is not None and not args.watch:
+        parser.error('--dashboard-port needs --watch')
+    if args.dashboard_port is not None and not 0 < args.dashboard_port < 65536:
+        parser.error('--dashboard-port must be between 1 and 65535')
     lock = watch.InstanceLock(args.data_dir)
     try:
         lock.__enter__()
@@ -704,13 +712,27 @@ def run_watch(args):
         print(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {msg}', flush=True)
         st.event(msg)
 
-    sock = watch.open_listener()
+    server = None
+    if getattr(args, 'dashboard_port', None):
+        try:
+            server = dashboard.start(st, args.dashboard_port)
+        except OSError as exc:
+            print(f'FAILED: cannot serve the status page on port {args.dashboard_port}: {exc}',
+                  file=sys.stderr, flush=True)
+            sys.exit(1)
+        log(f'Status page: http://127.0.0.1:{server.server_address[1]}/')
     try:
-        upload = (lambda: upload_pass(args)) if args.immich_url else (lambda: None)
-        watch.Watcher(args.ip, lambda: camera_pass(args), upload, watch.receiver(sock),
-                      log=log, status=st).run()
+        sock = watch.open_listener()
+        try:
+            upload = (lambda: upload_pass(args)) if args.immich_url else (lambda: None)
+            watch.Watcher(args.ip, lambda: camera_pass(args), upload, watch.receiver(sock),
+                          log=log, status=st).run()
+        finally:
+            sock.close()
     finally:
-        sock.close()
+        if server is not None:
+            server.shutdown()
+            server.server_close()
 
 if __name__ == '__main__':
     main()
