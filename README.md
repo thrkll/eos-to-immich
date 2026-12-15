@@ -6,7 +6,7 @@ Automatic wireless backup from a Canon EOS camera to your self-hosted Immich lib
 
 No cables for routine transfers. No Canon software. No custom firmware. No third-party cloud service.
 
-> **Development status:** Hardware-tested camera downloader. Immich upload is implemented and verified with a small test set on a real Immich v3.4.2 server; an unreachable server, a wrong key, network loss and interruption mid-upload were also checked against that server. Automatic background synchronization (watch mode) is implemented and tested in simulation only; the web dashboard is planned, not implemented. This is not yet an install-and-forget release.
+> **Development status:** Hardware-tested camera downloader. Immich upload is implemented and verified with a small test set on a real Immich v3.4.2 server; an unreachable server, a wrong key, network loss and interruption mid-upload were also checked against that server. Automatic background synchronization (watch mode) is implemented and hardware-tested in short supervised runs on an EOS 80D; the web dashboard is planned, not implemented. This is not yet an install-and-forget release.
 
 ## How it will work
 
@@ -106,7 +106,7 @@ By default uploads only appear in the Immich timeline. Add `--immich-day-albums`
 
 ## Watch mode (experimental)
 
-Two hardware runs so far (EOS 80D). A power-on wake was synced and uploaded, and a clean stop gave exit code 130. They also found two trigger bugs (a re-announcement loop, then a missed half-press wake); the current trigger rule below is tested in simulation only.
+Three hardware runs so far (EOS 80D). The first two found two trigger bugs (a re-announcement loop, then missed off/on and half-press wakes). With the current rule, a power-on, an off/on and a half-press wake each gave exactly one sync, the camera's own re-announcements were ignored, it slept normally, and SIGTERM gave exit code 130. A wake with new shots was downloaded and uploaded in the first run; the current rule has not yet been run with new shots.
 
 ```sh
 python3 eos_sync.py --watch --ip CAMERA_IP --output ./downloads --immich-url https://photos.example.com
