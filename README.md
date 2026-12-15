@@ -106,7 +106,7 @@ By default uploads only appear in the Immich timeline. Add `--immich-day-albums`
 
 ## Watch mode (experimental)
 
-Three hardware runs so far (EOS 80D). The first two found two trigger bugs (a re-announcement loop, then missed off/on and half-press wakes). With the current rule, a power-on, an off/on and a half-press wake each gave exactly one sync, the camera's own re-announcements were ignored, it slept normally, and SIGTERM gave exit code 130. A wake with new shots was downloaded and uploaded in the first run; the current rule has not yet been run with new shots.
+Three hardware runs so far (EOS 80D). The first two found two trigger bugs (a re-announcement loop, then missed off/on and half-press wakes). With the current rule, a power-on, an off/on and a half-press wake each gave exactly one sync, the camera's own re-announcements were ignored, it slept normally, and SIGTERM gave exit code 130. A fourth run downloaded 3 new RAW+JPEG shots on a power-on wake, uploaded them and added them to the day's album. Long unattended runs are not tested yet.
 
 ```sh
 python3 eos_sync.py --watch --ip CAMERA_IP --output ./downloads --immich-url https://photos.example.com
