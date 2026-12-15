@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS assets (
     filename TEXT NOT NULL,
     size INTEGER NOT NULL,
     capture_date TEXT NOT NULL,
-    state TEXT NOT NULL,          -- downloading | staged | failed
+    state TEXT NOT NULL,          -- downloading | staged | failed | skipped (on the card at setup)
     path TEXT,                    -- absolute path of the published original
     sha256 TEXT,
     error TEXT,
@@ -40,6 +40,20 @@ CREATE TABLE IF NOT EXISTS albums (
     immich_album_id TEXT NOT NULL
 )
 """
+# What each camera handle pointed to when last inspected. Only a hint for skipping
+# GetObjectInfo: spot-checked every session and dropped on any mismatch.
+HANDLES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS handles (
+    storage_id INTEGER NOT NULL,
+    handle INTEGER NOT NULL,
+    parent INTEGER NOT NULL,
+    filename TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    capture_date TEXT NOT NULL,
+    PRIMARY KEY (storage_id, handle)
+)
+"""
+META_SCHEMA = 'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)'
 
 
 def _now():
@@ -55,6 +69,8 @@ class Catalog:
         with self.db:
             self.db.execute(SCHEMA)
             self.db.execute(ALBUMS_SCHEMA)
+            self.db.execute(HANDLES_SCHEMA)
+            self.db.execute(META_SCHEMA)
             existing = {r['name'] for r in self.db.execute('PRAGMA table_info(assets)')}
             for column, kind in UPLOAD_COLUMNS.items():
                 if column not in existing:
@@ -88,6 +104,50 @@ class Catalog:
 
     def failed(self, key, error):
         self._set(key, 'failed', error=error)
+
+    def skip_existing(self, keys):
+        """Record originals that were on the card at setup and are not to be downloaded."""
+        now = _now()
+        with self.db:
+            self.db.executemany(
+                'INSERT INTO assets (storage_id, parent, filename, size, capture_date, '
+                "state, first_seen, updated) VALUES (?, ?, ?, ?, ?, 'skipped', ?, ?) "
+                'ON CONFLICT (storage_id, parent, filename, size, capture_date) DO UPDATE SET '
+                "state='skipped', updated=excluded.updated WHERE state != 'staged'",
+                [(*key, now, now) for key in keys])
+
+    def get_meta(self, key):
+        row = self.db.execute('SELECT value FROM meta WHERE key=?', (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_meta(self, key, value):
+        with self.db:
+            if value is None:
+                self.db.execute('DELETE FROM meta WHERE key=?', (key,))
+            else:
+                self.db.execute('INSERT INTO meta (key, value) VALUES (?, ?) '
+                                'ON CONFLICT (key) DO UPDATE SET value=excluded.value', (key, value))
+
+    def cached_handles(self, storage):
+        """{handle: (filename, size, parent, capture_date)} as last inspected."""
+        return {r[0]: tuple(r[1:]) for r in self.db.execute(
+            'SELECT handle, filename, size, parent, capture_date FROM handles '
+            'WHERE storage_id=?', (storage,))}
+
+    def save_handles(self, storage, present, known, reset=False):
+        """Keep cached handles that are still `present`, adding/replacing those in `known`."""
+        with self.db:
+            if reset:
+                self.db.execute('DELETE FROM handles WHERE storage_id=?', (storage,))
+            else:
+                stale = [(storage, h) for h in self.cached_handles(storage) if h not in present]
+                self.db.executemany('DELETE FROM handles WHERE storage_id=? AND handle=?', stale)
+            self.db.executemany(
+                'INSERT INTO handles (storage_id, handle, filename, size, parent, capture_date) '
+                'VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (storage_id, handle) DO UPDATE SET '
+                'filename=excluded.filename, size=excluded.size, parent=excluded.parent, '
+                'capture_date=excluded.capture_date',
+                [(storage, h, *info) for h, info in known.items()])
 
     def pending_uploads(self):
         return self.db.execute(

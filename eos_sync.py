@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import random
 import shutil
 import signal
 import socket
@@ -284,83 +285,188 @@ def publish(partial, path, sha256):
                           f'retained {partial}')
 
 
+SPOT_CHECKS = 8            # newest cached handles re-inspected every session (plus as many random ones)
+FULL_SCAN_DAYS = 7         # inspect every object at least this often, cache or not
+
+
+def backlog_choice_needed(catalog, args):
+    """True when a whole-card run has no recorded decision about the media already on the card."""
+    return (not args.list and not args.file and not args.limit and not getattr(args, 'backlog', None)
+            and catalog.get_meta('baseline') is None)
+
+
+BACKLOG_HELP = ('No decision yet about the media already on the card. Run once with --backlog skip '
+                '(only shots taken from now on are downloaded) or --backlog download (download '
+                'everything on the card).')
+
+
+def _full_scan_due(catalog):
+    last = catalog.get_meta('full_scan')
+    if last is None:
+        return True
+    try:
+        return time.time() - float(last) > FULL_SCAN_DAYS * 86400
+    except ValueError:
+        return True
+
+
 def sync(args):
     camera = Camera(args.ip, args.guid, args.name)
     catalog = None if args.list else Catalog(Path(args.data_dir) / STATE_FILE)
+    backlog = getattr(args, 'backlog', None)
     min_free = int(args.min_free_gb * 1024 ** 3)
     success = low_disk = False
-    downloaded = skipped = scanned = 0
+    downloaded = skipped = scanned = inspected = cache_hits = 0
+    marked = []                    # media on the card at setup, recorded as skipped
     matched = False
+    cache_failed = False           # a cached handle described a different object
     try:
+        if catalog is not None and backlog_choice_needed(catalog, args):
+            raise ValueError(BACKLOG_HELP)
+        baseline = catalog is not None and catalog.get_meta('baseline') is None and backlog == 'skip'
+        redo_skipped = catalog is not None and backlog == 'download'
+        use_cache = catalog is not None and not _full_scan_due(catalog)
         camera.connect()
+
+        def inspect(handle):
+            nonlocal inspected
+            inspected += 1
+            if inspected % 100 == 0:
+                print(f'Inspected {inspected} objects', flush=True)
+            return metadata(camera.op(0x1008, handle))
+
         for storage in uints(camera.op(0x1004)):
-            handles = sorted(uints(camera.op(0x1007, storage, 0, 0)), reverse=True)
+            all_handles = uints(camera.op(0x1007, storage, 0, 0))
+            handles = sorted(all_handles, reverse=True)
             print(f'Storage 0x{storage:08X}: {len(handles)} objects', flush=True)
             if args.limit:
                 handles = handles[:args.limit]
-            for handle in handles:
-                name, size, parent, date = metadata(camera.op(0x1008, handle))
-                scanned += 1
-                if scanned % 100 == 0:
-                    print(f'Inspected {scanned} objects', flush=True)
-                if not name or Path(name).suffix.lower() not in MEDIA or not size:
-                    continue
-                if Path(name).suffix.lower() not in PHOTO_FORMATS[args.photo_format] \
-                        and not args.file:
-                    continue
-                if args.file and name.casefold() != args.file.casefold():
-                    continue
-                matched = True
-                if args.list:
-                    print(f'{name}  {size:,} bytes  {date}', flush=True)
-                    continue
-                if '/' in name or '\\' in name or name in ('.', '..'):
-                    raise ValueError('Unsafe camera filename')
-                key = (storage, parent, name, size, date)
-                row = catalog.get(key)
-                if row is not None and row['state'] == 'staged':
-                    skipped += 1
-                    if args.file:
-                        print(f'Already downloaded: {row["path"]}', flush=True)
+            cache = catalog.cached_handles(storage) if use_cache else {}
+            known, reset = {}, not use_cache
+            if cache:
+                cached = [h for h in handles if h in cache]
+                sample = cached[:SPOT_CHECKS] + random.sample(
+                    cached[SPOT_CHECKS:], min(SPOT_CHECKS, len(cached[SPOT_CHECKS:])))
+                for handle in sample:
+                    info = inspect(handle)
+                    known[handle] = info
+                    if info != cache[handle]:
+                        print(f'Handle 0x{handle:08X} now describes a different object; '
+                              'inspecting every object', flush=True)
+                        cache, cache_failed, reset = {}, True, True
+                        known = {handle: info}
                         break
-                    continue
-                # Folder identity prevents collisions when Canon wraps filenames.
-                date_key = ''.join(c for c in date[:8] if c.isascii() and c.isalnum()) or 'undated'
-                folder = args.output / f'{storage:08x}-{parent:08x}' / date_key
-                folder.mkdir(parents=True, exist_ok=True)
-                if shutil.disk_usage(folder).free - size < min_free:
-                    low_disk = True
-                    break
-                print(f'Downloading {name}: {size / 1048576:.2f} MiB', flush=True)
-                start = time.monotonic()
-                try:
-                    catalog.downloading(key)
-                    partial, sha256, sha1 = download(camera, handle, size, folder / name)
-                    path, created = publish(partial, folder / name, sha256)
-                    catalog.staged(key, path.resolve(), sha256, sha1)
-                except BaseException as exc:
-                    catalog.failed(key, 'interrupted' if isinstance(exc, KeyboardInterrupt)
-                                   else f'{type(exc).__name__}: {exc}')
-                    raise
-                elapsed = time.monotonic() - start
-                if not created:
-                    print(f'Already present (identical content): {path}', flush=True)
-                    skipped += 1
-                else:
-                    if path.name != name:
-                        print(f'WARNING: a different file already exists at {folder / name}; '
-                              f'saved this original as {path.name}', flush=True)
-                    print(f'Saved {path} ({elapsed:.1f}s, {size / 1048576 / max(elapsed, .001):.2f} MiB/s)',
-                          flush=True)
-                    downloaded += 1
-                if args.file:
-                    break
+            try:
+                for handle in handles:
+                    scanned += 1
+                    info = known.get(handle) or cache.get(handle)
+                    from_cache = handle not in known and info is not None
+                    if info is None:
+                        info = known[handle] = inspect(handle)
+                    while True:
+                        name, size, parent, date = info
+                        if not name or Path(name).suffix.lower() not in MEDIA or not size:
+                            action = None
+                        elif args.file and name.casefold() != args.file.casefold():
+                            action = None
+                        elif args.list:
+                            action = 'list'
+                        else:
+                            if '/' in name or '\\' in name or name in ('.', '..'):
+                                raise ValueError('Unsafe camera filename')
+                            key = (storage, parent, name, size, date)
+                            row = catalog.get(key)
+                            state = row['state'] if row is not None else None
+                            if state == 'staged':
+                                action = 'present'
+                            elif state == 'skipped' and not redo_skipped and not args.file:
+                                action = 'ignore'
+                            elif baseline and not args.file:
+                                action = 'mark'
+                            elif Path(name).suffix.lower() not in PHOTO_FORMATS[args.photo_format] \
+                                    and not args.file:
+                                action = None
+                            else:
+                                action = 'download'
+                        if action == 'download' and from_cache:
+                            fresh = known[handle] = inspect(handle)  # never download on cached metadata alone
+                            from_cache = False
+                            if fresh != info:
+                                print(f'Handle 0x{handle:08X} now describes a different object; '
+                                      'inspecting every remaining object', flush=True)
+                                cache, cache_failed = {}, True
+                                info = fresh
+                                continue
+                        break
+                    cache_hits += from_cache
+                    if action is None or action == 'ignore':
+                        continue
+                    matched = True
+                    if action == 'list':
+                        print(f'{name}  {size:,} bytes  {date}', flush=True)
+                        continue
+                    if action == 'mark':
+                        marked.append(key)
+                        continue
+                    if action == 'present':
+                        skipped += 1
+                        if args.file:
+                            print(f'Already downloaded: {row["path"]}', flush=True)
+                            break
+                        continue
+                    # Folder identity prevents collisions when Canon wraps filenames.
+                    date_key = ''.join(c for c in date[:8] if c.isascii() and c.isalnum()) or 'undated'
+                    folder = args.output / f'{storage:08x}-{parent:08x}' / date_key
+                    folder.mkdir(parents=True, exist_ok=True)
+                    if shutil.disk_usage(folder).free - size < min_free:
+                        low_disk = True
+                        break
+                    print(f'Downloading {name}: {size / 1048576:.2f} MiB', flush=True)
+                    start = time.monotonic()
+                    try:
+                        catalog.downloading(key)
+                        partial, sha256, sha1 = download(camera, handle, size, folder / name)
+                        path, created = publish(partial, folder / name, sha256)
+                        catalog.staged(key, path.resolve(), sha256, sha1)
+                    except BaseException as exc:
+                        catalog.failed(key, 'interrupted' if isinstance(exc, KeyboardInterrupt)
+                                       else f'{type(exc).__name__}: {exc}')
+                        raise
+                    elapsed = time.monotonic() - start
+                    if not created:
+                        print(f'Already present (identical content): {path}', flush=True)
+                        skipped += 1
+                    else:
+                        if path.name != name:
+                            print(f'WARNING: a different file already exists at {folder / name}; '
+                                  f'saved this original as {path.name}', flush=True)
+                        print(f'Saved {path} ({elapsed:.1f}s, '
+                              f'{size / 1048576 / max(elapsed, .001):.2f} MiB/s)', flush=True)
+                        downloaded += 1
+                    if args.file:
+                        break
+            finally:
+                if catalog is not None:
+                    if marked:
+                        catalog.skip_existing(marked)
+                    catalog.save_handles(storage, set(all_handles), known, reset=reset or cache_failed)
             if low_disk or (args.file and matched and not args.list):
                 break
         if args.file and not matched:
             print('Requested file not found in inspected objects.', flush=True)
         success = True
-        print(f'Finished: {scanned} inspected, {downloaded} downloaded, {skipped} already present', flush=True)
+        whole_card = not (args.limit or args.file or low_disk)
+        if catalog is not None:
+            if cache_failed:
+                catalog.set_meta('full_scan', None)  # next session inspects everything
+            elif whole_card and not cache_hits:
+                catalog.set_meta('full_scan', str(time.time()))
+            if whole_card and backlog and catalog.get_meta('baseline') is None:
+                catalog.set_meta('baseline', backlog)
+        print(f'Finished: {scanned} objects ({inspected} inspected, {cache_hits} known from '
+              f'earlier sessions), {downloaded} downloaded, {skipped} already present'
+              + (f', {len(marked)} already on the card at setup (not downloaded)' if baseline else ''),
+              flush=True)
     finally:
         try:
             camera.close(graceful=success)
@@ -422,6 +528,10 @@ def _main():
                              'videos are always included')
     parser.add_argument('--min-free-gb', type=float, default=2.0,
                         help='Stop downloading before free space under --output drops below this (default: 2)')
+    parser.add_argument('--backlog', choices=('skip', 'download'),
+                        help='What to do with media already on the card the first time the whole card '
+                             'is synced: skip it (only newer shots are downloaded) or download it. '
+                             'Required once; later, "download" also fetches what was skipped')
     parser.add_argument('--watch', action='store_true',
                         help='Keep running: sync each time the camera announces itself on the LAN '
                              '(SSDP, listen only; nothing is sent until it does), then upload')
@@ -459,6 +569,15 @@ def _main():
     except (RuntimeError, OSError) as exc:
         print(f'FAILED: {exc}', file=sys.stderr, flush=True)
         parser.exit(1)
+    if use_camera and not args.list:
+        catalog = Catalog(args.data_dir / STATE_FILE)
+        try:
+            needed = backlog_choice_needed(catalog, args)
+        finally:
+            catalog.close()
+        if needed:
+            lock.__exit__()
+            parser.error(BACKLOG_HELP)
     try:
         if args.watch:
             run_watch(args)

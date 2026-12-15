@@ -56,7 +56,24 @@ Substitute a filename from the listing.
 
 To choose which photos are downloaded, use `--photo-format jpeg`, `raw` (CR2/CR3) or `both` (the default). Videos are always included, and `--file` downloads the named file whatever this setting is. With `both`, a RAW+JPEG shot becomes two separate assets in Immich.
 
-Omitting `--limit` scans the whole card, so do that only when a full scan is intended. Numeric handles are not guaranteed chronological. Avoid committing downloads, logs, state or secrets.
+Omitting `--limit` scans the whole card. Numeric handles are not guaranteed chronological. Avoid committing downloads, logs, state or secrets.
+
+### Media already on the card
+
+The first whole-card run (no `--list`, `--file` or `--limit`) needs a decision about what is already on the card, given once with `--backlog`:
+
+- `--backlog skip`: record everything now on the card as existing, download none of it, and from then on download only shots taken later. This run still reads every file's details once (about 2 minutes for 5,587 files on an EOS 80D). Originals already downloaded keep their state.
+- `--backlog download`: download everything on the card.
+
+The decision is remembered in `data/state.sqlite3`. A later run with `--backlog download` also fetches what was skipped. Without a decision, a whole-card run stops before contacting the camera. A skipped file is recorded by camera folder, name, size and capture date; a different file with the same name (after the camera's file numbering wraps) is a new file and is downloaded.
+
+### Later scans
+
+After a full scan, later sessions skip re-reading the details of files they already know (cached by PTP handle in `data/state.sqlite3`), so a session with nothing new should take seconds instead of minutes (simulated only; not yet measured on the camera). Handles are not trusted blindly:
+
+- Each session re-reads the 8 newest known handles and 8 random others. If any now describes a different file (for example after a card swap or reformat), the cache is dropped and every file is read again.
+- A file is never downloaded on cached details alone: its details are read again just before the download.
+- Every file is read again at least once a week, and after any mismatch.
 
 How downloads are kept safe:
 
@@ -120,7 +137,7 @@ Watch mode keeps running and syncs every time the camera's Wi-Fi comes on (switc
 - On start it tries once straight away, in case the camera is already awake.
 - Only one process at a time can use a data directory (`DATA_DIR/lock`), in watch and one-shot mode alike.
 - Ctrl-C or SIGTERM stops it cleanly with exit code 130, as in one-shot mode.
-- Each sync currently reads every file's details on the card (about 2 minutes for 5,587 files on an EOS 80D). Shooting while a session is open worked normally on the 80D.
+- A first full scan reads every file's details on the card (about 2 minutes for 5,587 files on an EOS 80D); later wakes read only new files and a few spot checks (see [Later scans](#later-scans)). Watch mode needs the `--backlog` decision too. Shooting while a session is open worked normally on the 80D.
 
 ## Planned deployment
 

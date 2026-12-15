@@ -420,7 +420,7 @@ class CliUploadTests(UploadTestCase):
         with FakeImmich() as server, mock.patch.object(
                 eos_sync.Camera, 'connect', side_effect=ConnectionRefusedError(111, 'refused')):
             code, out, err = self.main('--ip', '192.0.2.1', '--immich-url', server.url,
-                                       '--immich-allow-http', '--output', str(self.output))
+                                       '--immich-allow-http', '--output', str(self.output), '--backlog', 'download')
         self.assertEqual(code, 1)
         self.assertIn('FAILED', err)
         self.assertIn('Immich: 1 uploaded', out)

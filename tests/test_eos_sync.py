@@ -54,7 +54,7 @@ class CameraTestCase(unittest.TestCase):
     def args(self, **overrides):
         values = dict(ip='127.0.0.1', guid=TEST_GUID, name=TEST_NAME, output=self.output,
                       data_dir=self.data, limit=0, file=None, list=False, min_free_gb=0,
-                      photo_format='both')
+                      photo_format='both', backlog='download')
         values.update(overrides)
         return argparse.Namespace(**values)
 
@@ -352,6 +352,183 @@ class StagingTests(CameraTestCase):
         self.assertNotIn(0x1009, fake.opcodes)
 
 
+def many_objects(count=30, first=0x100):
+    """`count` JPEGs with distinct names, small data and handles counting up from `first`."""
+    return {first + i: Obj(f'IMG_{1000 + i:04d}.JPG', os.urandom(200 + i),
+                           date=f'20261210T10{i // 60:02d}{i % 60:02d}')
+            for i in range(count)}
+
+
+class IncrementalScanTests(CameraTestCase):
+    """Later sessions use the handle cache; the cache is checked, never trusted blindly."""
+
+    def info_handles(self, fake):
+        return [params[0] for op, _, params in fake.ops if op == 0x1008]
+
+    def meta(self, key):
+        db = sqlite3.connect(str(self.data / 'state.sqlite3'))
+        try:
+            row = db.execute('SELECT value FROM meta WHERE key=?', (key,)).fetchone()
+            return row[0] if row else None
+        finally:
+            db.close()
+
+    def set_meta(self, key, value):
+        db = sqlite3.connect(str(self.data / 'state.sqlite3'))
+        with db:
+            db.execute('UPDATE meta SET value=? WHERE key=?', (value, key))
+        db.close()
+
+    def test_second_session_only_spot_checks_known_handles(self):
+        objects = many_objects()
+        fake = FakeCamera(objects)
+        self.run_sync(fake)
+        self.assertEqual(len(self.info_handles(fake)), 30)
+        self.assertIsNotNone(self.meta('full_scan'))
+        fake = FakeCamera(objects)
+        out = self.run_sync(fake)
+        checked = self.info_handles(fake)
+        self.assertEqual(checked[:8], sorted(objects, reverse=True)[:8])  # newest always checked
+        self.assertEqual(len(checked), 16)
+        self.assertEqual(len(set(checked)), 16)
+        self.assertNotIn(0x1009, fake.opcodes)
+        self.assertIn('30 objects (16 inspected, 14 known from earlier sessions)', out)
+        self.assert_read_only(fake)
+
+    def test_new_shot_is_inspected_and_downloaded(self):
+        objects = many_objects()
+        self.run_sync(FakeCamera(objects))
+        objects[0x200] = Obj('IMG_2000.JPG', os.urandom(500), date='20261215T090000')
+        fake = FakeCamera(objects)
+        out = self.run_sync(fake)
+        self.assertIn(0x200, self.info_handles(fake))
+        self.assertEqual([p[0] for op, _, p in fake.ops if op == 0x1009], [0x200])
+        self.assertIn('1 downloaded, 30 already present', out)
+
+    def test_changed_newest_handle_drops_the_cache(self):
+        objects = many_objects()
+        self.run_sync(FakeCamera(objects))
+        top = max(objects)
+        objects[top] = Obj('IMG_9999.JPG', os.urandom(400), date='20261215T090000')  # reused handle
+        fake = FakeCamera(objects)
+        out = self.run_sync(fake)
+        self.assertIn(f'Handle 0x{top:08X} now describes a different object', out)
+        self.assertEqual(sorted(set(self.info_handles(fake))), sorted(objects))  # everything inspected
+        self.assertEqual([p[0] for op, _, p in fake.ops if op == 0x1009], [top])
+        self.assertIsNone(self.meta('full_scan'))  # next session inspects everything again
+        fake = FakeCamera(objects)
+        self.run_sync(fake)
+        self.assertEqual(len(self.info_handles(fake)), 30)
+        self.assertIsNotNone(self.meta('full_scan'))
+
+    def test_download_never_relies_on_cached_metadata(self):
+        objects = many_objects(20)
+        objects.update({0x50 + i: Obj(f'IMG_{1000 + i:04d}.CR2', os.urandom(300), fmt=FMT_CR2,
+                                       date=f'20261210T1000{i:02d}') for i in range(4)})
+        self.run_sync(FakeCamera(objects), photo_format='jpeg')   # CR2s cached, not downloaded
+        objects[0x50] = Obj('IMG_7777.CR2', os.urandom(333), fmt=FMT_CR2, date='20261215T090000')
+        fake = FakeCamera(objects)
+        with mock.patch.object(eos_sync.random, 'sample', lambda seq, k: []):
+            out = self.run_sync(fake, limit=0, photo_format='both')
+        # The CR2s are old (low handles) and not spot-checked: each download must still be
+        # preceded by a fresh inspection, which also notices that 0x50 changed.
+        ops = [(op, p[0]) for op, _, p in fake.ops if op in (0x1008, 0x1009)]
+        for i, (op, handle) in enumerate(ops):
+            if op == 0x1009:
+                self.assertEqual(ops[i - 1], (0x1008, handle))
+        self.assertIn('Handle 0x00000050 now describes a different object', out)
+        self.assertIn('IMG_7777.CR2', self.catalog_rows())
+        self.assertIn('4 downloaded', out)
+
+    def test_changed_unchecked_handle_is_caught_before_download(self):
+        objects = many_objects(20)
+        self.run_sync(FakeCamera(objects), photo_format='raw')    # JPEGs cached, not downloaded
+        low = min(objects)
+        objects[low] = Obj('IMG_8888.JPG', os.urandom(444), date='20261215T090000')
+        fake = FakeCamera(objects)
+        with mock.patch.object(eos_sync.random, 'sample', lambda seq, k: []):
+            out = self.run_sync(fake)
+        self.assertIn(f'Handle 0x{low:08X} now describes a different object', out)
+        rows = self.catalog_rows()
+        self.assertEqual(rows['IMG_8888.JPG']['state'], 'staged')
+        self.assertNotIn(Path(rows['IMG_8888.JPG']['path']).name, ['IMG_1000.JPG'])
+        self.assertIsNone(self.meta('full_scan'))
+
+    def test_full_scan_after_a_week(self):
+        objects = many_objects()
+        self.run_sync(FakeCamera(objects))
+        self.set_meta('full_scan', str(eos_sync.time.time() - 8 * 86400))
+        fake = FakeCamera(objects)
+        self.run_sync(fake)
+        self.assertEqual(len(self.info_handles(fake)), 30)
+
+    def test_removed_handles_leave_the_cache(self):
+        objects = many_objects()
+        self.run_sync(FakeCamera(objects))
+        del objects[min(objects)]
+        self.run_sync(FakeCamera(objects))
+        db = sqlite3.connect(str(self.data / 'state.sqlite3'))
+        try:
+            cached = {r[0] for r in db.execute('SELECT handle FROM handles')}
+        finally:
+            db.close()
+        self.assertEqual(cached, set(objects))
+
+    def test_limited_run_does_not_count_as_full_scan(self):
+        self.run_sync(FakeCamera(many_objects()), limit=5)
+        self.assertIsNone(self.meta('full_scan'))
+
+
+class BacklogTests(CameraTestCase):
+    """First-run policy: what happens to media already on the card."""
+
+    def test_whole_card_run_needs_a_choice_and_contacts_no_camera(self):
+        with mock.patch.object(eos_sync.Camera, 'connect', side_effect=AssertionError('connected')), \
+                self.assertRaisesRegex(ValueError, '--backlog skip'):
+            eos_sync.sync(self.args(backlog=None))
+
+    def test_list_file_and_limit_runs_need_no_choice(self):
+        self.run_sync(FakeCamera(sample_objects()), backlog=None, list=True)
+        self.run_sync(FakeCamera(sample_objects()), backlog=None, file='IMG_0001.JPG')
+        self.run_sync(FakeCamera(sample_objects()), backlog=None, limit=2)
+
+    def test_skip_records_existing_media_and_downloads_only_newer_shots(self):
+        objects = many_objects(10)
+        fake = FakeCamera(objects)
+        out = self.run_sync(fake, backlog='skip')
+        self.assertNotIn(0x1009, fake.opcodes)
+        self.assertIn('10 already on the card at setup (not downloaded)', out)
+        self.assertEqual({r['state'] for r in self.catalog_rows().values()}, {'skipped'})
+        self.assertEqual(self.files(), {})
+        objects[0x300] = Obj('IMG_3000.JPG', os.urandom(600), date='20261215T090000')
+        fake = FakeCamera(objects)
+        out = self.run_sync(fake, backlog=None)   # the choice is remembered
+        self.assertEqual([p[0] for op, _, p in fake.ops if op == 0x1009], [0x300])
+        self.assertEqual([Path(f).name for f in self.files()], ['IMG_3000.JPG'])
+        self.assertIn('1 downloaded', out)
+
+    def test_download_later_fetches_what_was_skipped(self):
+        objects = many_objects(10)
+        self.run_sync(FakeCamera(objects), backlog='skip')
+        out = self.run_sync(FakeCamera(objects), backlog='download')
+        self.assertIn('10 downloaded', out)
+        self.assertEqual({r['state'] for r in self.catalog_rows().values()}, {'staged'})
+
+    def test_skip_keeps_already_downloaded_originals(self):
+        objects = many_objects(10)
+        self.run_sync(FakeCamera(objects), limit=3, backlog=None)
+        self.run_sync(FakeCamera(objects), backlog='skip')
+        states = sorted(r['state'] for r in self.catalog_rows().values())
+        self.assertEqual(states, ['skipped'] * 7 + ['staged'] * 3)
+
+    def test_interrupted_baseline_is_not_marked_complete(self):
+        objects = many_objects(10)
+        self.run_sync(FakeCamera(objects), backlog='skip', limit=4)
+        with mock.patch.object(eos_sync.Camera, 'connect', side_effect=AssertionError('connected')), \
+                self.assertRaises(ValueError):
+            eos_sync.sync(self.args(backlog=None))
+
+
 class ParserTests(unittest.TestCase):
     def test_uints(self):
         self.assertEqual(eos_sync.uints(struct.pack('<III', 2, 5, 6)), (5, 6))
@@ -449,6 +626,17 @@ class CliTests(CameraTestCase):
             eos_sync.main()
         self.assertEqual(cm.exception.code, 2)
 
+    def test_whole_card_run_without_backlog_choice_is_refused_before_contact(self):
+        argv = ['eos_sync.py', '--ip', '127.0.0.1', '--data-dir', str(self.data),
+                '--guid', TEST_GUID, '--output', str(self.output)]
+        err = io.StringIO()
+        with mock.patch.object(eos_sync.Camera, 'connect', side_effect=AssertionError('connected')), \
+                mock.patch.object(sys, 'argv', argv), contextlib.redirect_stderr(err), \
+                self.assertRaises(SystemExit) as cm:
+            eos_sync.main()
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn('--backlog skip', err.getvalue())
+
     def test_saved_identity_is_sent_on_every_run(self):
         data = self.output.parent / 'data'
         common = ['--ip', '127.0.0.1', '--data-dir', str(data), '--list']
@@ -490,7 +678,7 @@ class CliTests(CameraTestCase):
         fake = FakeCamera(sample_objects())
         with mock.patch.object(eos_sync, 'download', download):
             code, out = self.run_main(fake, '--ip', '127.0.0.1', '--data-dir', str(self.data),
-                                      '--guid', TEST_GUID, '--output', str(self.output))
+                                      '--guid', TEST_GUID, '--output', str(self.output), '--backlog', 'download')
         self.assertEqual(code, 130, out)
         self.assertIn('Interrupted', out)
         self.assertNotIn('Traceback', out)
@@ -512,7 +700,7 @@ class CliTests(CameraTestCase):
         fake = FakeCamera(sample_objects())
         with mock.patch.object(eos_sync.Catalog, 'downloading', downloading):
             code, out = self.run_main(fake, '--ip', '127.0.0.1', '--data-dir', str(self.data),
-                                      '--guid', TEST_GUID, '--output', str(self.output))
+                                      '--guid', TEST_GUID, '--output', str(self.output), '--backlog', 'download')
         self.assertEqual(code, 130, out)
         self.assertEqual([(r['state'], r['error']) for r in self.catalog_rows().values()],
                          [('failed', 'interrupted')])

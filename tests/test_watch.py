@@ -304,7 +304,7 @@ class SignalTests(unittest.TestCase):
             root = Path(__file__).resolve().parent.parent
             proc = subprocess.Popen(
                 [sys.executable, str(root / 'eos_sync.py'), '--watch', '--ip', '192.0.2.1',
-                 '--data-dir', tmp, '--guid', TEST_GUID, '--name', TEST_NAME, '--output', tmp],
+                 '--data-dir', tmp, '--guid', TEST_GUID, '--name', TEST_NAME, '--output', tmp, '--backlog', 'skip'],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
             try:
                 deadline = time.monotonic() + 15
