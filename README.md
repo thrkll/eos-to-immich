@@ -69,7 +69,7 @@ The decision is remembered in `data/state.sqlite3`. A later run with `--backlog 
 
 ### Later scans
 
-After a full scan, later sessions skip re-reading the details of files they already know (cached by PTP handle in `data/state.sqlite3`), so a session with nothing new should take seconds instead of minutes (simulated only; not yet measured on the camera). Handles are not trusted blindly:
+After a full scan, later sessions skip re-reading the details of files they already know (cached by PTP handle in `data/state.sqlite3`), so a session with nothing new takes seconds instead of minutes (under 1 second for 5,599 files on an EOS 80D, 2026-12-15). Handles are not trusted blindly:
 
 - Each session re-reads the 8 newest known handles and 8 random others. If any now describes a different file (for example after a card swap or reformat), the cache is dropped and every file is read again.
 - A file is never downloaded on cached details alone: its details are read again just before the download.
@@ -123,7 +123,7 @@ By default uploads only appear in the Immich timeline. Add `--immich-day-albums`
 
 ## Watch mode (experimental)
 
-Three hardware runs so far (EOS 80D). The first two found two trigger bugs (a re-announcement loop, then missed off/on and half-press wakes). With the current rule, a power-on, an off/on and a half-press wake each gave exactly one sync, the camera's own re-announcements were ignored, it slept normally, and SIGTERM gave exit code 130. A fourth run downloaded 3 new RAW+JPEG shots on a power-on wake, uploaded them and added them to the day's album. Long unattended runs are not tested yet.
+Three hardware runs so far (EOS 80D). The first two found two trigger bugs (a re-announcement loop, then missed off/on and half-press wakes). With the current rule, a power-on, an off/on and a half-press wake each gave exactly one sync, the camera's own re-announcements were ignored, it slept normally, and SIGTERM gave exit code 130. A fourth run downloaded 3 new RAW+JPEG shots on a power-on wake, uploaded them and added them to the day's album. With the scan cache and `--backlog skip` (no `--limit`), a wake after new shots read 22 of 5,605 files' details and transferred only the 3 new shots. Long unattended runs are not tested yet.
 
 ```sh
 python3 eos_sync.py --watch --ip CAMERA_IP --output ./downloads --immich-url https://photos.example.com
