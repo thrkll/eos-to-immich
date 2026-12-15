@@ -707,10 +707,10 @@ class CliTests(CameraTestCase):
     def interrupted_run(self, interrupt):
         real_download = eos_sync.download
 
-        def download(camera, handle, size, path):
+        def download(camera, handle, size, path, progress=None):
             path.with_name(path.name + '.part').write_bytes(b'partial')
             interrupt()
-            return real_download(camera, handle, size, path)
+            return real_download(camera, handle, size, path, progress)
 
         fake = FakeCamera(sample_objects())
         with mock.patch.object(eos_sync, 'download', download):

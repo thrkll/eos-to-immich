@@ -149,6 +149,22 @@ class Catalog:
                 'capture_date=excluded.capture_date',
                 [(storage, h, *info) for h, info in known.items()])
 
+    def counts(self):
+        """Totals for the status page. Upload counts cover staged originals only;
+        'upload_failed' is a subset of 'upload_pending' (failures are retried)."""
+        row = self.db.execute(
+            "SELECT "
+            "COALESCE(SUM(state='staged'), 0) AS staged, "
+            "COALESCE(SUM(state='failed' OR state='downloading'), 0) AS download_incomplete, "
+            "COALESCE(SUM(state='skipped'), 0) AS skipped, "
+            "COALESCE(SUM(state='staged' AND upload_state='uploaded'), 0) AS uploaded, "
+            "COALESCE(SUM(state='staged' AND upload_state='duplicate'), 0) AS duplicate, "
+            "COALESCE(SUM(state='staged' AND COALESCE(upload_state, '') "
+            "NOT IN ('uploaded', 'duplicate')), 0) AS upload_pending, "
+            "COALESCE(SUM(state='staged' AND upload_state='failed'), 0) AS upload_failed "
+            "FROM assets").fetchone()
+        return dict(row)
+
     def pending_uploads(self):
         return self.db.execute(
             "SELECT * FROM assets WHERE state='staged' AND "

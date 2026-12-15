@@ -104,12 +104,13 @@ class Watcher:
 
     def __init__(self, camera_ip, sync_camera, upload, recv, clock=time.monotonic,
                  sleep=time.sleep, log=None, settle=SETTLE, cooldown=COOLDOWN, attempts=ATTEMPTS,
-                 reannounce=REANNOUNCE, stale=STALE):
+                 reannounce=REANNOUNCE, stale=STALE, status=None):
         self.camera_ip, self.sync_camera, self.upload = camera_ip, sync_camera, upload
         self.recv, self.clock, self.sleep = recv, clock, sleep
         self.log = log or (lambda msg: print(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {msg}', flush=True))
         self.settle, self.cooldown, self.attempts = settle, cooldown, attempts
         self.reannounce, self.stale = reannounce, stale
+        self.status = status        # optional status.Status, for the dashboard
         self.heard_at = None        # monotonic time of the camera's last NOTIFY
         self.synced_at = None       # monotonic end of the last completed session, until its re-announce
         self.armed = True           # a byebye was seen since the last alive: the next alive is a new wake
@@ -126,7 +127,13 @@ class Watcher:
         self.wakes += 1
         ok = False
         for attempt in range(1, attempts + 1):
+            wait = self.ready_at - self.clock()
+            if self.status is not None and wait > 0:
+                self.status.update('camera', state='cooldown',
+                                   next_attempt=self.status.clock() + wait)
             self._wait_until(self.ready_at)
+            if self.status is not None:
+                self.status.update('camera', next_attempt=None)
             self.log(f'Camera session (attempt {attempt}/{attempts})')
             try:
                 ok = self.sync_camera()
@@ -152,6 +159,9 @@ class Watcher:
         if nts is None:
             return False
         heard_at, self.heard_at = self.heard_at, self.clock()
+        if self.status is not None and nts in ('ssdp:alive', 'ssdp:byebye'):
+            self.status.update('camera', last_seen=self.status.clock(),
+                               state='awake' if nts == 'ssdp:alive' else 'asleep')
         if nts == 'ssdp:byebye':
             self.armed = True
             return False

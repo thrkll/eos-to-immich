@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 
 import immich
+import status as status_mod
 import watch
 from catalog import Catalog
 
@@ -226,13 +227,18 @@ def metadata(data):
 class HashingSink:
     """File-like sink for Camera.op that hashes bytes as they are written."""
 
-    def __init__(self, target):
+    def __init__(self, target, progress=None):
         self.target, self.digest, self.sha1 = target, hashlib.sha256(), hashlib.sha1()
+        self.progress, self.received = progress, 0
 
     def write(self, chunk):
         self.digest.update(chunk)
         self.sha1.update(chunk)
-        return self.target.write(chunk)
+        written = self.target.write(chunk)
+        self.received += len(chunk)
+        if self.progress is not None:
+            self.progress(self.received)
+        return written
 
 
 def file_sha256(path):
@@ -243,11 +249,11 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
-def download(camera, handle, size, path):
+def download(camera, handle, size, path, progress=None):
     """Stream an original to `path`.part, flush it to disk and verify its length."""
     partial = path.with_name(path.name + '.part')
     with partial.open('wb') as target:
-        sink = HashingSink(target)
+        sink = HashingSink(target, progress)
         count = camera.op(0x1009, handle, sink=sink)
         target.flush()
         os.fsync(target.fileno())
@@ -312,12 +318,13 @@ def _full_scan_due(catalog):
 
 
 def sync(args):
+    st = getattr(args, 'status', None) or status_mod.Status()
     camera = Camera(args.ip, args.guid, args.name)
     catalog = None if args.list else Catalog(Path(args.data_dir) / STATE_FILE)
     backlog = getattr(args, 'backlog', None)
     min_free = int(args.min_free_gb * 1024 ** 3)
     success = low_disk = False
-    downloaded = skipped = scanned = inspected = cache_hits = 0
+    downloaded = skipped = scanned = inspected = cache_hits = media = objects = 0
     marked = []                    # media on the card at setup, recorded as skipped
     matched = False
     cache_failed = False           # a cached handle described a different object
@@ -327,7 +334,10 @@ def sync(args):
         baseline = catalog is not None and catalog.get_meta('baseline') is None and backlog == 'skip'
         redo_skipped = catalog is not None and backlog == 'download'
         use_cache = catalog is not None and not _full_scan_due(catalog)
+        st.update('camera', state='connecting', last_session=time.time())
+        st.replace('session', {'downloaded': 0, 'present': 0})
         camera.connect()
+        st.update('camera', state='scanning')
 
         def inspect(handle):
             nonlocal inspected
@@ -339,6 +349,7 @@ def sync(args):
         for storage in uints(camera.op(0x1004)):
             all_handles = uints(camera.op(0x1007, storage, 0, 0))
             handles = sorted(all_handles, reverse=True)
+            objects += len(all_handles)
             print(f'Storage 0x{storage:08X}: {len(handles)} objects', flush=True)
             if args.limit:
                 handles = handles[:args.limit]
@@ -406,6 +417,8 @@ def sync(args):
                                 continue
                         break
                     cache_hits += from_cache
+                    if name and size and Path(name).suffix.lower() in MEDIA:
+                        media += 1
                     if action is None or action == 'ignore':
                         continue
                     matched = True
@@ -417,6 +430,7 @@ def sync(args):
                         continue
                     if action == 'present':
                         skipped += 1
+                        st.update('session', present=skipped)
                         if args.file:
                             print(f'Already downloaded: {row["path"]}', flush=True)
                             break
@@ -430,15 +444,22 @@ def sync(args):
                         break
                     print(f'Downloading {name}: {size / 1048576:.2f} MiB', flush=True)
                     start = time.monotonic()
+                    st.update('camera', state='downloading')
+                    st.transfer_start(name, size)
                     try:
                         catalog.downloading(key)
-                        partial, sha256, sha1 = download(camera, handle, size, folder / name)
+                        partial, sha256, sha1 = download(camera, handle, size, folder / name,
+                                                         st.transfer_progress)
                         path, created = publish(partial, folder / name, sha256)
                         catalog.staged(key, path.resolve(), sha256, sha1)
                     except BaseException as exc:
                         catalog.failed(key, 'interrupted' if isinstance(exc, KeyboardInterrupt)
                                        else f'{type(exc).__name__}: {exc}')
+                        st.event(f'Download of {name} stopped; it is retried on the next session')
                         raise
+                    finally:
+                        st.transfer_end()
+                        st.update('camera', state='scanning')
                     elapsed = time.monotonic() - start
                     if not created:
                         print(f'Already present (identical content): {path}', flush=True)
@@ -450,6 +471,8 @@ def sync(args):
                         print(f'Saved {path} ({elapsed:.1f}s, '
                               f'{size / 1048576 / max(elapsed, .001):.2f} MiB/s)', flush=True)
                         downloaded += 1
+                        st.event(f'Downloaded {name} ({size / 1048576:.1f} MiB)')
+                    st.update('session', downloaded=downloaded, present=skipped)
                     if args.file:
                         break
             finally:
@@ -463,6 +486,9 @@ def sync(args):
             print('Requested file not found in inspected objects.', flush=True)
         success = True
         whole_card = not (args.limit or args.file or low_disk)
+        if not args.file:
+            st.replace('card', {'objects': objects, 'media': media, 'complete': whole_card,
+                                'as_of': time.time()})
         if catalog is not None:
             if cache_failed:
                 catalog.set_meta('full_scan', None)  # next session inspects everything
@@ -470,6 +496,7 @@ def sync(args):
                 catalog.set_meta('full_scan', str(time.time()))
             if whole_card and backlog and catalog.get_meta('baseline') is None:
                 catalog.set_meta('baseline', backlog)
+        st.event(f'Camera session finished: {downloaded} downloaded')
         print(f'Finished: {scanned} objects ({inspected} inspected, {cache_hits} known from '
               f'earlier sessions), {downloaded} downloaded, {skipped} already present'
               + (f', {len(marked)} already on the card at setup (not downloaded)' if baseline else ''),
@@ -600,32 +627,88 @@ def _main():
         parser.exit(1)
 
 
+def _status(args):
+    if getattr(args, 'status', None) is None:
+        args.status = status_mod.Status()
+    return args.status
+
+
+def refresh_status(args):
+    """Local totals and free space for the status page (worker side, never the camera)."""
+    st = _status(args)
+    try:
+        catalog = Catalog(Path(args.data_dir) / STATE_FILE)
+        try:
+            st.replace('local', catalog.counts())
+        finally:
+            catalog.close()
+    except (OSError, sqlite3.Error):
+        pass
+    try:
+        free = shutil.disk_usage(args.output if Path(args.output).exists() else args.data_dir).free
+    except OSError:
+        free = None
+    st.replace('storage', {'free': free, 'min_free': int(args.min_free_gb * 1024 ** 3),
+                           'as_of': time.time()})
+
+
 def camera_pass(args):
     """One camera session. Returns True on success; failures are reported, not raised."""
+    st = _status(args)
     try:
         args.guid, args.name = load_identity(args.data_dir, args.guid, args.name)
         sync(args)
+        st.update('camera', state='idle', last_success=time.time(), last_error=None)
         return True
     except (OSError, ValueError, RuntimeError, struct.error, sqlite3.Error) as exc:
         print(f'FAILED: {exc}', file=sys.stderr, flush=True)
+        st.update('camera', state='error', last_error=str(exc))
+        st.event(f'Camera session failed: {exc}')
         return False
+    finally:
+        refresh_status(args)
 
 
 def upload_pass(args):
     """One Immich pass. Returns True when every file was uploaded or already present."""
+    st = _status(args)
+    st.update('immich', state='uploading')
     try:
-        return not run_immich(args)
+        failed = run_immich(args)
     except (immich.ImmichError, OSError, ValueError, sqlite3.Error) as exc:
         print(f'FAILED: Immich: {exc}', file=sys.stderr, flush=True)
+        st.update('immich', state='error', last_pass=time.time(), last_error=str(exc))
+        st.event(f'Immich upload failed: {exc}')
         return False
+    else:
+        now = time.time()
+        if failed:
+            st.update('immich', state='failures', last_pass=now,
+                      last_error=f'{failed} file(s) failed; retried on the next pass')
+            st.event(f'Immich: {failed} file(s) failed; retried on the next pass')
+        else:
+            st.update('immich', state='ok', last_pass=now, last_success=now, last_error=None)
+        return not failed
+    finally:
+        refresh_status(args)
 
 
 def run_watch(args):
     """Sync on every camera wake until Ctrl-C/SIGTERM (handled by main())."""
+    st = _status(args)
+    st.update('camera', ip=args.ip)
+    st.update('immich', enabled=bool(args.immich_url))
+    refresh_status(args)
+
+    def log(msg):
+        print(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {msg}', flush=True)
+        st.event(msg)
+
     sock = watch.open_listener()
     try:
         upload = (lambda: upload_pass(args)) if args.immich_url else (lambda: None)
-        watch.Watcher(args.ip, lambda: camera_pass(args), upload, watch.receiver(sock)).run()
+        watch.Watcher(args.ip, lambda: camera_pass(args), upload, watch.receiver(sock),
+                      log=log, status=st).run()
     finally:
         sock.close()
 
