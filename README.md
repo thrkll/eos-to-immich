@@ -74,6 +74,8 @@ After a full scan, later sessions skip re-reading the details of files they alre
 - Each session re-reads the 8 newest known handles and 8 random others. If any now describes a different file (for example after a card swap or reformat), the cache is dropped and every file is read again.
 - A file is never downloaded on cached details alone: its details are read again just before the download.
 - Every file is read again at least once a week, and after any mismatch.
+- If a file known from an earlier session is gone (deleted in the camera, or a different card), every file is read again in that session.
+- Files on a different card were not on the card at setup, so with `--backlog skip` they are downloaded as new.
 
 How downloads are kept safe:
 
@@ -133,6 +135,9 @@ Watch mode keeps running and syncs every time the camera's Wi-Fi comes on (switc
 
 - It only listens. In smartphone mode the camera announces itself on the LAN (UPnP SSDP, UDP multicast to port 1900) each time its Wi-Fi comes up. Nothing is sent to the camera until it does, so watch mode cannot keep it awake. The host must receive that multicast: allow inbound UDP 1900 from the camera in any firewall, and use host networking in a container.
 - Each wake gets one session: wait 3 seconds, download, close the session, then run the Immich upload pass (if `--immich-url` is given). A wake is an announcement that follows the camera's sign-off message; repeats within the same wake are ignored. The camera also re-announces itself 11–20 seconds after every session ends (seen on the 80D), which looks exactly like a wake, so the first wake within 25 seconds after a completed session is not synced. A side effect: if you wake the camera within those 25 seconds, the new shots wait for the next wake.
+- An announcement after 2 minutes without hearing from the camera also counts as a wake, even without a sign-off first. Coming back into Wi-Fi range has not been tested on the camera; this rule is there so that a lost or missing sign-off does not hold back the trip's shots until the next wake.
+- If the camera disappears mid-download (out of range, battery), the session times out after 60 seconds without data. The partial file is kept as `.part`, and the file is downloaded again from the start on a later wake.
+- When you come home, the camera has to be on (or woken with a half-press) with its Wi-Fi connected for anything to happen; watch mode cannot wake it.
 - A failed connection is retried at most 3 times per wake, at least 20 seconds apart (the camera refuses new sessions for about 15 seconds after one ends). After that it waits for the next wake.
 - On start it tries once straight away, in case the camera is already awake.
 - Only one process at a time can use a data directory (`DATA_DIR/lock`), in watch and one-shot mode alike.

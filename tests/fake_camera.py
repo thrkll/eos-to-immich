@@ -167,6 +167,13 @@ class FakeCamera:
             if fault == 'drop' and i == len(pieces) // 2:
                 cmd.sendall(pack(10, struct.pack('<I', data_tx) + piece[:len(piece) // 2]))
                 return False  # close mid-transfer
+            if fault == 'stall' and i == len(pieces) // 2:
+                # camera out of range: data stops, the connection is never closed
+                cmd.sendall(pack(10, struct.pack('<I', data_tx) + piece[:len(piece) // 2]))
+                cmd.settimeout(None)
+                while cmd.recv(65536):
+                    pass
+                return False
             kind = 12 if i == len(pieces) - 1 else 10
             cmd.sendall(pack(kind, struct.pack('<I', data_tx) + piece))
         cmd.sendall(pack(7, struct.pack('<HI', OK, tx)))

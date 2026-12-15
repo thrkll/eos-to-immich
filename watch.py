@@ -10,6 +10,10 @@ clean close, hence COOLDOWN. After a session closes the camera also re-announces
 itself by itself 11-20 s later (observed 5 times), looking exactly like a wake; the
 first wake within REANNOUNCE of a completed session is therefore not synced, or
 watch mode would loop. A real power-on came 31 s after a close, hence 25 s.
+An alive also counts as a wake when nothing was heard from the camera for STALE
+seconds: the byebye is a multicast datagram that can be lost, and a camera coming
+back into range (the main use: shooting away from home) has not been verified to
+send one. The cost is at most one extra short session per lone alive.
 """
 import fcntl
 import os
@@ -23,6 +27,7 @@ SETTLE = 3.0      # let the camera's Wi-Fi settle after it announces itself
 COOLDOWN = 20.0   # minimum gap after any session or attempt (camera needs ~15 s)
 ATTEMPTS = 3      # connection attempts per wake before waiting for the next one
 REANNOUNCE = 25.0 # the first wake this soon after a completed session is the camera's own re-announce
+STALE = 120.0     # an alive after this much silence from the camera is a new wake, byebye or not
 
 
 def parse_notify(data):
@@ -99,12 +104,13 @@ class Watcher:
 
     def __init__(self, camera_ip, sync_camera, upload, recv, clock=time.monotonic,
                  sleep=time.sleep, log=None, settle=SETTLE, cooldown=COOLDOWN, attempts=ATTEMPTS,
-                 reannounce=REANNOUNCE):
+                 reannounce=REANNOUNCE, stale=STALE):
         self.camera_ip, self.sync_camera, self.upload = camera_ip, sync_camera, upload
         self.recv, self.clock, self.sleep = recv, clock, sleep
         self.log = log or (lambda msg: print(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {msg}', flush=True))
         self.settle, self.cooldown, self.attempts = settle, cooldown, attempts
-        self.reannounce = reannounce
+        self.reannounce, self.stale = reannounce, stale
+        self.heard_at = None        # monotonic time of the camera's last NOTIFY
         self.synced_at = None       # monotonic end of the last completed session, until its re-announce
         self.armed = True           # a byebye was seen since the last alive: the next alive is a new wake
         self.ready_at = 0.0         # no session before this monotonic time
@@ -143,10 +149,14 @@ class Watcher:
         if source[0] != self.camera_ip:
             return False
         nts = parse_notify(data)
+        if nts is None:
+            return False
+        heard_at, self.heard_at = self.heard_at, self.clock()
         if nts == 'ssdp:byebye':
             self.armed = True
             return False
-        if nts != 'ssdp:alive' or not self.armed:
+        silent = heard_at is None or self.heard_at - heard_at > self.stale
+        if nts != 'ssdp:alive' or not (self.armed or silent):
             return False        # not an announcement, or a repeat from the same wake
         self.armed = False
         synced_at, self.synced_at = self.synced_at, None   # only one re-announce per session

@@ -30,6 +30,7 @@ MEDIA = JPEG | RAW | VIDEO
 PHOTO_FORMATS = {'both': MEDIA, 'jpeg': JPEG | VIDEO, 'raw': RAW | VIDEO}
 IDENTITY_FILE = 'identity.json'
 STATE_FILE = 'state.sqlite3'
+IO_TIMEOUT = 60   # seconds without data before a session counts as lost (camera out of range)
 
 
 def fsync_dir(path):
@@ -124,7 +125,7 @@ class Camera:
 
     def connect(self):
         self.cmd = socket.create_connection((self.host, 15740), timeout=5)
-        self.cmd.settimeout(60)
+        self.cmd.settimeout(IO_TIMEOUT)
         send(self.cmd, 1, uuid.UUID(self.guid).bytes_le +
              (self.name + '\0').encode('utf-16le') + struct.pack('<I', 65536))
         kind, body = small_packet(self.cmd)
@@ -343,6 +344,12 @@ def sync(args):
                 handles = handles[:args.limit]
             cache = catalog.cached_handles(storage) if use_cache else {}
             known, reset = {}, not use_cache
+            present = set(all_handles)
+            if any(h not in present for h in cache):
+                # Deleted in the camera, or a different card: renumbering is possible either way.
+                print('Objects known from earlier sessions are gone (card changed or files deleted); '
+                      'inspecting every object', flush=True)
+                cache, reset = {}, True
             if cache:
                 cached = [h for h in handles if h in cache]
                 sample = cached[:SPOT_CHECKS] + random.sample(
@@ -449,7 +456,7 @@ def sync(args):
                 if catalog is not None:
                     if marked:
                         catalog.skip_existing(marked)
-                    catalog.save_handles(storage, set(all_handles), known, reset=reset or cache_failed)
+                    catalog.save_handles(storage, present, known, reset=reset or cache_failed)
             if low_disk or (args.file and matched and not args.list):
                 break
         if args.file and not matched:

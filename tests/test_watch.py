@@ -123,10 +123,32 @@ class TriggerTests(WatcherHarness):
 
     def test_repeat_alive_from_the_same_wake_does_not_resync(self):
         # an alive with no byebye before it belongs to the wake already handled
-        events = [(1, p) for p in wake(54934)] + [(300, (notify('ssdp:alive'), (CAMERA, 54934)))]
+        events = [(1, p) for p in wake(54934)] + [(60, (notify('ssdp:alive'), (CAMERA, 54934)))]
         w = self.make(events)
         self.run_watcher(w)
         self.assertEqual(len(self.sessions), 1)
+
+    def test_alive_after_long_silence_syncs_without_byebye(self):
+        # back in range, or the byebye datagrams were lost
+        alive = (notify('ssdp:alive'), (CAMERA, 54934))
+        events = [(1, p) for p in wake(54934)] + [(watch.STALE + 1, alive), (1, alive)]
+        w = self.make(events)
+        self.run_watcher(w)
+        self.assertEqual(len(self.sessions), 2)
+        self.assertEqual(sum('announced itself' in m for m in self.logs), 2)
+
+    def test_silence_rule_still_ignores_the_reannounce_after_a_long_session(self):
+        alive = (notify('ssdp:alive'), (CAMERA, 54934))
+        w = self.make([(1, p) for p in wake(54934)] + [(15, alive)])
+        real = w.sync_camera
+
+        def long_session():   # a big download: the camera is silent while it runs
+            self.script.now += watch.STALE * 3
+            return real()
+        w.sync_camera = long_session
+        self.run_watcher(w)
+        self.assertEqual(len(self.sessions), 1)
+        self.assertTrue(any('re-announced' in m for m in self.logs))
 
     def test_each_new_wake_syncs_again(self):
         events = []

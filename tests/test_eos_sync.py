@@ -229,6 +229,19 @@ class FailureTests(CameraTestCase):
             self.run_sync(fake)
         self.assert_failed_safely(fake)
 
+    def test_camera_out_of_range_mid_transfer_times_out_and_resumes_next_session(self):
+        objects = sample_objects()
+        fake = FakeCamera(objects, faults={(0x1009, 0x12): 'stall'})
+        with mock.patch.object(eos_sync, 'IO_TIMEOUT', 1), self.assertRaises(socket.timeout):
+            self.run_sync(fake)
+        self.assert_failed_safely(fake)
+        out = self.run_sync(FakeCamera(objects))   # back in range
+        self.assertEqual(self.catalog_rows()['IMG_0001.CR2']['state'], 'staged')
+        self.assertEqual(self.files()[f'{STORAGE:08x}-90000001/20261201/IMG_0001.CR2'],
+                         objects[0x12].data)
+        self.assertEqual(list(self.output.rglob('*.part')), [])
+        self.assertIn('2 downloaded, 1 already present', out)   # the CR2 and the JPEG not reached before
+
     def test_data_transaction_mismatch_is_rejected(self):
         fake = FakeCamera(sample_objects(), faults={(0x1009, 0x12): 'bad_tx'})
         with self.assertRaisesRegex(ValueError, 'Data transaction mismatch'):
@@ -473,6 +486,30 @@ class IncrementalScanTests(CameraTestCase):
         finally:
             db.close()
         self.assertEqual(cached, set(objects))
+
+    def test_swapped_card_is_inspected_in_full(self):
+        self.run_sync(FakeCamera(many_objects(30)))
+        other = {0x100 + i: Obj(f'IMG_{5000 + i:04d}.JPG', os.urandom(300 + i),
+                                date=f'20250101T0800{i:02d}') for i in range(5)}  # reuses handles
+        fake = FakeCamera(other)
+        with mock.patch.object(eos_sync.random, 'sample', lambda seq, k: []):
+            out = self.run_sync(fake)
+        self.assertIn('card changed or files deleted', out)
+        self.assertEqual(sorted(self.info_handles(fake)), sorted(other))
+        self.assertIn('5 downloaded', out)
+
+    def test_deleted_file_triggers_full_inspection_without_downloads(self):
+        objects = many_objects(30)
+        self.run_sync(FakeCamera(objects))
+        del objects[0x105]
+        fake = FakeCamera(objects)
+        out = self.run_sync(fake)
+        self.assertIn('card changed or files deleted', out)
+        self.assertEqual(len(self.info_handles(fake)), 29)
+        self.assertNotIn(0x1009, fake.opcodes)
+        fake = FakeCamera(objects)
+        self.run_sync(fake)
+        self.assertEqual(len(self.info_handles(fake)), 16)   # cache trusted again
 
     def test_limited_run_does_not_count_as_full_scan(self):
         self.run_sync(FakeCamera(many_objects()), limit=5)
