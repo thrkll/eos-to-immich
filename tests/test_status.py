@@ -55,6 +55,19 @@ class StatusModelTests(unittest.TestCase):
         self.assertEqual(events[0]['text'], f'e{status.EVENTS + 4}')
         self.assertEqual(events[-1]['text'], 'e5')
 
+    def test_summary_events_survive_many_details(self):
+        st = status.Status()
+        st.event('Camera woke up', summary=True)
+        for i in range(status.EVENTS * 2):
+            st.event(f'Downloaded IMG_{i:04}.JPG')
+        snap = st.snapshot()
+        self.assertEqual([e['text'] for e in snap['summary']], ['Camera woke up'])
+        self.assertTrue(snap['summary'][0]['summary'])
+        self.assertNotIn('Camera woke up', [e['text'] for e in snap['events']])   # crowded out there
+        for i in range(status.SUMMARY_EVENTS + 3):
+            st.event(f's{i}', summary=True)
+        self.assertEqual(len(st.snapshot()['summary']), status.SUMMARY_EVENTS)
+
     def test_progress_is_throttled_but_completion_recorded(self):
         clock = Clock()
         st = status.Status(clock=clock)
@@ -114,10 +127,12 @@ class SyncStatusTests(CameraTestCase):
         self.assertIsNone(snap['transfer'])
         texts = [e['text'] for e in snap['events']]
         self.assertIn('Camera session finished: 3 downloaded', texts)
+        self.assertEqual([e['text'] for e in snap['summary']], ['Copied 3 new files from the camera'])
         self.assertTrue(any(t.startswith('Downloaded MVI_0002.MP4') for t in texts))
         # A second session finds everything present and resets the session counts.
         self.run_sync(FakeCamera(sample_objects()), status=st)
         self.assertEqual(st.snapshot()['session'], {'downloaded': 0, 'present': 3})
+        self.assertEqual(st.snapshot()['summary'][0]['text'], 'Checked the camera: no new photos')
 
     def test_progress_reaches_the_full_size(self):
         st = status.Status()
@@ -190,6 +205,8 @@ class PassStatusTests(CameraTestCase):
         self.assertEqual(snap['immich']['state'], 'error')
         self.assertIsNotNone(snap['immich']['last_error'])
         self.assertNotIn('placeholder-key', str(snap))
+        self.assertEqual(len(snap['summary']), 1)
+        self.assertIn("Couldn't upload to Immich", snap['summary'][0]['text'])
 
 
 class WatcherStatusTests(unittest.TestCase):
@@ -221,10 +238,44 @@ class WatcherStatusTests(unittest.TestCase):
         w.sleep = sleep
         with self.assertRaises(Exception):
             w.run(startup_attempt=False)
+        self.assertEqual([e['text'] for e in self.st.snapshot()['summary']], ['Camera woke up'])
         cooling = [c for c in seen if c['state'] == 'cooldown']
         self.assertTrue(cooling)
         self.assertIsNotNone(cooling[0]['next_attempt'])
         self.assertIsNone(self.st.snapshot()['camera']['next_attempt'])
+
+    def test_missed_wake_is_reported_but_failed_startup_attempt_is_not(self):
+        w = self.make([(1, p) for p in wake(54934)], [False] * (watch.ATTEMPTS + 1))
+        w.handle_wake(1)                                    # startup: camera simply off
+        self.assertEqual(self.st.snapshot()['camera']['state'], 'unknown')
+        self.assertEqual(self.st.snapshot()['summary'], [])
+        with self.assertRaises(Exception):
+            w.run(startup_attempt=False)
+        snap = self.st.snapshot()
+        self.assertEqual(snap['camera']['state'], 'missed')
+        self.assertIn("couldn't be reached", snap['summary'][0]['text'])
+
+
+class UploadSummaryTests(CameraTestCase):
+    def test_successful_upload_reports_backed_up_count(self):
+        from fake_immich import KEY, FakeImmich
+        st = status.Status()
+        self.run_sync(FakeCamera(sample_objects()), status=st)
+        key = self.data / 'immich-api-key'
+        key.write_text(KEY + '\n')
+        key.chmod(0o600)
+        with FakeImmich() as server, unittest.mock.patch('sys.stdout'):
+            args = argparse.Namespace(**vars(self.args()), status=st, immich_url=server.url,
+                                      immich_key_file=key, immich_allow_http=True,
+                                      immich_check=False, immich_day_albums=False)
+            self.assertTrue(eos_sync.upload_pass(args))
+            self.assertTrue(eos_sync.upload_pass(args))     # nothing left: no new entry
+        snap = st.snapshot()
+        texts = [e['text'] for e in snap['summary']]
+        self.assertEqual(texts[0], 'Backed up 3 files to Immich')
+        self.assertEqual(texts.count('Backed up 3 files to Immich'), 1)
+        self.assertEqual(snap['immich']['state'], 'ok')
+        self.assertEqual(snap['local']['upload_pending'], 0)
 
 
 if __name__ == '__main__':

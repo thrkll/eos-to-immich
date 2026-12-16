@@ -498,6 +498,8 @@ def sync(args):
             if whole_card and backlog and catalog.get_meta('baseline') is None:
                 catalog.set_meta('baseline', backlog)
         st.event(f'Camera session finished: {downloaded} downloaded')
+        st.event(f'Copied {downloaded} new file{"s" if downloaded != 1 else ""} from the camera'
+                 if downloaded else 'Checked the camera: no new photos', summary=True)
         print(f'Finished: {scanned} objects ({inspected} inspected, {cache_hits} known from '
               f'earlier sessions), {downloaded} downloaded, {skipped} already present'
               + (f', {len(marked)} already on the card at setup (not downloaded)' if baseline else ''),
@@ -683,9 +685,16 @@ def camera_pass(args):
         refresh_status(args)
 
 
+def _backed_up(args):
+    local = _status(args).snapshot()['local'] or {}
+    return local.get('uploaded', 0) + local.get('duplicate', 0)
+
+
 def upload_pass(args):
     """One Immich pass. Returns True when every file was uploaded or already present."""
     st = _status(args)
+    refresh_status(args)
+    before = _backed_up(args)
     st.update('immich', state='uploading')
     try:
         failed = run_immich(args)
@@ -693,18 +702,25 @@ def upload_pass(args):
         print(f'FAILED: Immich: {exc}', file=sys.stderr, flush=True)
         st.update('immich', state='error', last_pass=time.time(), last_error=str(exc))
         st.event(f'Immich upload failed: {exc}')
-        return False
-    else:
-        now = time.time()
-        if failed:
-            st.update('immich', state='failures', last_pass=now,
-                      last_error=f'{failed} file(s) failed; retried on the next pass')
-            st.event(f'Immich: {failed} file(s) failed; retried on the next pass')
-        else:
-            st.update('immich', state='ok', last_pass=now, last_success=now, last_error=None)
-        return not failed
-    finally:
+        st.event("Couldn't upload to Immich; the files stay saved on the server and are "
+                 'tried again later', summary=True)
         refresh_status(args)
+        return False
+    now = time.time()
+    if failed:
+        st.update('immich', state='failures', last_pass=now,
+                  last_error=f'{failed} file(s) failed; retried on the next pass')
+        st.event(f'Immich: {failed} file(s) failed; retried on the next pass')
+    else:
+        st.update('immich', state='ok', last_pass=now, last_success=now, last_error=None)
+    refresh_status(args)
+    done = _backed_up(args) - before
+    if done:
+        st.event(f'Backed up {done} file{"s" if done != 1 else ""} to Immich', summary=True)
+    if failed:
+        st.event(f"{failed} file{'s' if failed != 1 else ''} couldn't be uploaded; "
+                 'tried again later', summary=True)
+    return not failed
 
 
 def run_watch(args):

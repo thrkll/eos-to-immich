@@ -9,7 +9,8 @@ import threading
 import time
 from collections import deque
 
-EVENTS = 50              # recent activity entries kept
+EVENTS = 50              # recent activity entries kept (all)
+SUMMARY_EVENTS = 20      # recent plain-language entries kept separately
 PROGRESS_INTERVAL = 0.5  # seconds between transfer progress updates
 
 
@@ -36,6 +37,7 @@ class Status:
         self._lock = threading.Lock()
         self._data = _initial()
         self._events = deque(maxlen=EVENTS)
+        self._summary = deque(maxlen=SUMMARY_EVENTS)  # not crowded out by per-file details
         self._progress_at = 0.0
 
     def update(self, section, **fields):
@@ -46,9 +48,14 @@ class Status:
         with self._lock:
             self._data[section] = value
 
-    def event(self, text):
+    def event(self, text, summary=False):
+        """Record activity. summary=True: plain wording for the simple view;
+        otherwise a technical detail, shown only under Details."""
+        entry = {'time': self.clock(), 'text': str(text), 'summary': summary}
         with self._lock:
-            self._events.append({'time': self.clock(), 'text': str(text)})
+            self._events.append(entry)
+            if summary:
+                self._summary.append(dict(entry))
 
     def transfer_start(self, name, expected):
         now = self.clock()
@@ -78,5 +85,6 @@ class Status:
         with self._lock:
             data = copy.deepcopy(self._data)
             data['events'] = list(reversed(self._events))   # newest first
+            data['summary'] = list(reversed(self._summary))
         data['now'] = self.clock()
         return data

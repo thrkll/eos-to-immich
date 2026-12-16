@@ -8,70 +8,81 @@
 <script src="/app.js" defer></script>
 </head>
 <body>
-<header>
-  <h1>EOS to Immich</h1>
-  <p id="conn" class="muted">Loading status…</p>
-</header>
 <main>
-  <section>
-    <h2>Camera</h2>
-    <dl>
-      <dt>State</dt><dd id="camera-state">–</dd>
-      <dt>Address</dt><dd id="camera-ip">–</dd>
-      <dt>Last heard</dt><dd id="camera-seen">–</dd>
-      <dt>Last session</dt><dd id="camera-session">–</dd>
-      <dt>Last successful sync</dt><dd id="camera-success">–</dd>
-      <dt>Next attempt</dt><dd id="camera-next">–</dd>
-      <dt>Last error</dt><dd id="camera-error">–</dd>
-    </dl>
-  </section>
-  <section>
-    <h2>Card</h2>
-    <dl>
-      <dt>Objects</dt><dd id="card-objects">–</dd>
-      <dt>Media files</dt><dd id="card-media">–</dd>
-      <dt>Counted</dt><dd id="card-asof">–</dd>
-    </dl>
-  </section>
-  <section>
-    <h2>Camera transfer</h2>
-    <p id="transfer-idle">No transfer in progress.</p>
-    <div id="transfer" hidden>
-      <p id="transfer-name"></p>
-      <progress id="transfer-bar" max="1" value="0"></progress>
-      <p id="transfer-detail" class="muted"></p>
+  <p class="brand">EOS to Immich</p>
+
+  <section id="overview" class="overview tone-idle" aria-live="polite">
+    <h1 id="headline">Loading…</h1>
+    <p id="subline"></p>
+    <p id="presence" class="muted"></p>
+    <div id="progress" hidden>
+      <progress id="progress-bar" max="1" value="0"></progress>
+      <p id="progress-text" class="muted"></p>
     </div>
-    <dl>
-      <dt>Downloaded this session</dt><dd id="session-downloaded">–</dd>
-      <dt>Already present this session</dt><dd id="session-present">–</dd>
-    </dl>
   </section>
-  <section>
-    <h2>Immich</h2>
-    <dl>
-      <dt>State</dt><dd id="immich-state">–</dd>
-      <dt>Last pass</dt><dd id="immich-pass">–</dd>
-      <dt>Last error</dt><dd id="immich-error">–</dd>
-      <dt>Waiting to upload</dt><dd id="local-pending">–</dd>
-      <dt>Uploaded</dt><dd id="local-uploaded">–</dd>
-      <dt>Already in Immich</dt><dd id="local-duplicate">–</dd>
-      <dt>Failed, will retry</dt><dd id="local-failed">–</dd>
-    </dl>
-  </section>
-  <section>
-    <h2>Local storage</h2>
-    <dl>
-      <dt>Originals saved</dt><dd id="local-staged">–</dd>
-      <dt>Incomplete downloads</dt><dd id="local-incomplete">–</dd>
-      <dt>On the card at setup (skipped)</dt><dd id="local-skipped">–</dd>
-      <dt>Free space</dt><dd id="storage-free">–</dd>
-    </dl>
-  </section>
-  <section class="wide">
+
+  <p id="conn" class="alert" hidden></p>
+
+  <section class="plain">
     <h2>Recent activity</h2>
-    <ol id="events"></ol>
+    <ol id="summary" class="activity"></ol>
   </section>
+
+  <details id="details">
+    <summary>Details</summary>
+    <div class="grid">
+      <section>
+        <h2>Camera</h2>
+        <dl>
+          <dt>State</dt><dd id="camera-state">–</dd>
+          <dt>Address</dt><dd id="camera-ip">–</dd>
+          <dt>Last heard</dt><dd id="camera-seen">–</dd>
+          <dt>Last session</dt><dd id="camera-session">–</dd>
+          <dt>Last successful session</dt><dd id="camera-success">–</dd>
+          <dt>Next attempt</dt><dd id="camera-next">–</dd>
+          <dt>Last error</dt><dd id="camera-error">–</dd>
+        </dl>
+      </section>
+      <section>
+        <h2>Card</h2>
+        <dl>
+          <dt>Objects</dt><dd id="card-objects">–</dd>
+          <dt>Media files</dt><dd id="card-media">–</dd>
+          <dt>Counted</dt><dd id="card-asof">–</dd>
+          <dt>Copied last session</dt><dd id="session-downloaded">–</dd>
+          <dt>Already saved last session</dt><dd id="session-present">–</dd>
+        </dl>
+      </section>
+      <section>
+        <h2>Immich</h2>
+        <dl>
+          <dt>State</dt><dd id="immich-state">–</dd>
+          <dt>Last pass</dt><dd id="immich-pass">–</dd>
+          <dt>Last error</dt><dd id="immich-error">–</dd>
+          <dt>Waiting to upload</dt><dd id="local-pending">–</dd>
+          <dt>Uploaded</dt><dd id="local-uploaded">–</dd>
+          <dt>Already in Immich</dt><dd id="local-duplicate">–</dd>
+          <dt>Failed, will retry</dt><dd id="local-failed">–</dd>
+        </dl>
+      </section>
+      <section>
+        <h2>This server</h2>
+        <dl>
+          <dt>Originals saved</dt><dd id="local-staged">–</dd>
+          <dt>Incomplete downloads</dt><dd id="local-incomplete">–</dd>
+          <dt>On the card at setup (skipped)</dt><dd id="local-skipped">–</dd>
+          <dt>Free space</dt><dd id="storage-free">–</dd>
+          <dt>Running since</dt><dd id="started">–</dd>
+        </dl>
+      </section>
+      <section class="wide">
+        <h2>Log</h2>
+        <ol id="events" class="activity"></ol>
+      </section>
+    </div>
+  </details>
+
+  <footer class="muted">Read-only. Opening this page never contacts the camera.</footer>
 </main>
-<footer class="muted">Read-only. This page never contacts the camera; it shows what the sync process last recorded.</footer>
 </body>
 </html>

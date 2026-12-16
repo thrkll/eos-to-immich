@@ -4,7 +4,7 @@
 const POLL_MS = 4000;
 
 const CAMERA_STATES = {
-  unknown: 'Unknown: nothing heard from the camera yet',
+  unknown: 'Not reachable or not seen yet',
   awake: 'Awake (announced itself on the network)',
   asleep: 'Asleep or Wi-Fi off',
   connecting: 'Connecting',
@@ -13,6 +13,7 @@ const CAMERA_STATES = {
   idle: 'Session finished',
   cooldown: 'Waiting to retry',
   error: 'Last session failed',
+  missed: 'Woke up but could not be reached',
 };
 const IMMICH_STATES = {
   unknown: 'No upload pass yet',
@@ -24,6 +25,10 @@ const IMMICH_STATES = {
 
 function set(id, text) {
   document.getElementById(id).textContent = text;
+}
+
+function plural(n, word) {
+  return n.toLocaleString() + ' ' + word + (n === 1 ? '' : 's');
 }
 
 function count(value) {
@@ -40,18 +45,112 @@ function size(bytes) {
 }
 
 // Times are relative to the server's clock, so a skewed browser clock does not matter.
+function since(t, now) {
+  const s = Math.max(0, Math.round(now - t));
+  if (s < 60) return 'just now';
+  if (s < 3600) return Math.round(s / 60) + ' min ago';
+  if (s < 86400) return Math.round(s / 3600) + ' h ago';
+  const d = Math.round(s / 86400);
+  return d === 1 ? 'yesterday' : d + ' days ago';
+}
+
 function ago(t, now) {
   if (t === null || t === undefined) return 'never';
-  const s = Math.max(0, Math.round(now - t));
-  const when = new Date(t * 1000).toLocaleString();
-  if (s < 60) return s + ' s ago (' + when + ')';
-  if (s < 3600) return Math.round(s / 60) + ' min ago (' + when + ')';
-  if (s < 86400) return Math.round(s / 3600) + ' h ago (' + when + ')';
-  return when;
+  return since(t, now) + ' (' + new Date(t * 1000).toLocaleString() + ')';
+}
+
+// The one-sentence answer to "is everything backed up?", most urgent first.
+function overview(st) {
+  const cam = st.camera, im = st.immich, local = st.local, tr = st.transfer, now = st.now;
+  const pending = local ? local.upload_pending : 0;
+  const sto = st.storage;
+  if (tr) {
+    const copied = st.session.downloaded;
+    return {tone: 'busy', title: 'Copying photos from the camera…',
+            line: copied ? plural(copied, 'file') + ' copied so far' : 'Keep the camera on until this finishes'};
+  }
+  if (cam.state === 'connecting' || cam.state === 'scanning') {
+    return {tone: 'busy', title: 'Looking for new photos on the camera…', line: 'Keep the camera on until this finishes'};
+  }
+  if (im.enabled && im.state === 'uploading') {
+    return {tone: 'busy', title: 'Uploading to Immich…', line: pending ? plural(pending, 'file') + ' to go' : ''};
+  }
+  if (cam.state === 'cooldown') {
+    const wait = cam.next_attempt ? Math.max(0, Math.round(cam.next_attempt - now)) : null;
+    return {tone: 'busy', title: 'Connecting to the camera…', line: wait !== null ? 'Next try in ' + wait + ' s' : ''};
+  }
+  if (sto.free !== null && sto.min_free !== null && sto.free < sto.min_free) {
+    return {tone: 'warn', title: 'The server is running out of space',
+            line: 'New photos are not copied until space is freed (' + size(sto.free) + ' left)'};
+  }
+  if (im.enabled && im.state === 'error') {
+    return {tone: 'warn', title: "Can't upload to Immich",
+            line: 'Your photos are safe on the server and are uploaded when Immich is reachable again'};
+  }
+  if (cam.state === 'missed') {
+    return {tone: 'warn', title: "The camera woke up but couldn't be reached",
+            line: 'Trying again the next time it wakes'};
+  }
+  if (im.enabled && pending) {
+    return {tone: 'warn', title: plural(pending, 'file') + ' waiting to upload to Immich',
+            line: 'Tried again after the next camera visit'};
+  }
+  if (!local) return {tone: 'idle', title: 'Starting…', line: ''};
+  if (!cam.last_success && !local.staged) {
+    return {tone: 'idle', title: 'Waiting for the camera',
+            line: 'Switch the camera on with its Wi-Fi connected to this network'};
+  }
+  return {tone: 'ok', title: im.enabled ? 'All photos are backed up' : 'All photos are saved on the server', line: ''};
+}
+
+function presence(st) {
+  const cam = st.camera, now = st.now;
+  const parts = [];
+  if (['awake', 'idle', 'connecting', 'scanning', 'downloading', 'cooldown'].includes(cam.state)) parts.push('Camera is on');
+  else if (cam.state === 'asleep') parts.push('Camera is asleep');
+  else if (cam.last_seen) parts.push('Camera last seen ' + since(cam.last_seen, now));
+  if (cam.last_success) parts.push('last synced ' + since(cam.last_success, now));
+  return parts.join(' · ');
+}
+
+function activity(list, events, now, empty) {
+  list.replaceChildren(...events.map(function (e) {
+    const li = document.createElement('li');
+    const time = document.createElement('time');
+    time.textContent = new Date(e.time * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+    time.title = new Date(e.time * 1000).toLocaleString();
+    li.append(time, ' ', e.text);
+    return li;
+  }));
+  if (!events.length) {
+    const li = document.createElement('li');
+    li.className = 'muted';
+    li.textContent = empty;
+    list.append(li);
+  }
 }
 
 function render(st) {
   const now = st.now;
+  const o = overview(st);
+  document.getElementById('overview').className = 'overview tone-' + o.tone;
+  set('headline', o.title);
+  set('subline', o.line);
+  document.getElementById('subline').hidden = !o.line;
+  set('presence', presence(st));
+
+  const tr = st.transfer;
+  document.getElementById('progress').hidden = !tr;
+  if (tr) {
+    const bar = document.getElementById('progress-bar');
+    bar.max = tr.expected || 1;
+    bar.value = tr.received;
+    const pct = tr.expected ? Math.floor(100 * tr.received / tr.expected) + '% of ' : '';
+    set('progress-text', tr.name + ': ' + pct + mib(tr.expected));
+  }
+  activity(document.getElementById('summary'), (st.summary || []).slice(0, 8), now, 'Nothing yet.');
+
+  // Details
   const cam = st.camera;
   set('camera-state', CAMERA_STATES[cam.state] || cam.state);
   set('camera-ip', cam.ip || '–');
@@ -66,19 +165,6 @@ function render(st) {
   set('card-objects', count(card.objects) + partial);
   set('card-media', count(card.media) + partial);
   set('card-asof', card.as_of === null ? 'not yet' : ago(card.as_of, now));
-
-  const tr = st.transfer;
-  document.getElementById('transfer').hidden = !tr;
-  document.getElementById('transfer-idle').hidden = !!tr;
-  if (tr) {
-    set('transfer-name', tr.name);
-    const bar = document.getElementById('transfer-bar');
-    bar.max = tr.expected || 1;
-    bar.value = tr.received;
-    const pct = tr.expected ? Math.floor(100 * tr.received / tr.expected) + '%, ' : '';
-    const speed = tr.speed ? ', ' + mib(tr.speed) + '/s' : '';
-    set('transfer-detail', pct + mib(tr.received) + ' of ' + mib(tr.expected) + speed);
-  }
   set('session-downloaded', count(st.session.downloaded));
   set('session-present', count(st.session.present));
 
@@ -97,34 +183,20 @@ function render(st) {
   const sto = st.storage;
   const low = sto.free !== null && sto.min_free !== null && sto.free < sto.min_free ? ' (below the minimum; downloads stop)' : '';
   set('storage-free', size(sto.free) + low);
-
-  const list = document.getElementById('events');
-  list.replaceChildren(...st.events.map(function (e) {
-    const li = document.createElement('li');
-    const time = document.createElement('time');
-    time.textContent = new Date(e.time * 1000).toLocaleTimeString();
-    li.append(time, ' ', e.text);
-    return li;
-  }));
-  if (!st.events.length) {
-    const li = document.createElement('li');
-    li.textContent = 'Nothing yet.';
-    list.append(li);
-  }
+  set('started', ago(st.started, now));
+  activity(document.getElementById('events'), st.events, now, 'Nothing yet.');
 }
 
 async function poll() {
   const conn = document.getElementById('conn');
   try {
     const res = await fetch('/status.json', {cache: 'no-store'});
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const st = await res.json();
-    render(st);
-    conn.textContent = 'Running since ' + new Date(st.started * 1000).toLocaleString() + '. Updated ' + new Date().toLocaleTimeString() + '.';
-    conn.className = 'muted';
+    if (!res.ok) throw new Error(res.status === 401 ? 'open the link with the access key again' : 'HTTP ' + res.status);
+    render(await res.json());
+    conn.hidden = true;
   } catch (err) {
-    conn.textContent = 'Cannot reach the sync process (' + err.message + '). The values below may be out of date.';
-    conn.className = 'alert';
+    conn.textContent = "Can't reach the backup service (" + err.message + '). What you see may be out of date.';
+    conn.hidden = false;
   }
 }
 

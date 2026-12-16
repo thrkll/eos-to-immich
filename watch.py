@@ -144,6 +144,13 @@ class Watcher:
                 break
         if not ok:
             self.log('Camera not synced on this wake; waiting for it to announce itself again')
+            if self.status is not None:
+                if attempts > 1:    # a real wake (the startup attempt often finds the camera off)
+                    self.status.update('camera', state='missed')
+                    self.status.event("The camera woke up but couldn't be reached; "
+                                      'trying again at its next wake', summary=True)
+                else:
+                    self.status.update('camera', state='unknown')
         self.upload()
         return ok
 
@@ -160,8 +167,13 @@ class Watcher:
             return False
         heard_at, self.heard_at = self.heard_at, self.clock()
         if self.status is not None and nts in ('ssdp:alive', 'ssdp:byebye'):
-            self.status.update('camera', last_seen=self.status.clock(),
-                               state='awake' if nts == 'ssdp:alive' else 'asleep')
+            # Presence only; a missed wake stays visible until the next session.
+            state = self.status.snapshot()['camera']['state']
+            if nts == 'ssdp:byebye' and state != 'missed':
+                state = 'asleep'
+            elif nts == 'ssdp:alive' and state in ('unknown', 'asleep'):
+                state = 'awake'
+            self.status.update('camera', last_seen=self.status.clock(), state=state)
         if nts == 'ssdp:byebye':
             self.armed = True
             return False
@@ -176,6 +188,8 @@ class Watcher:
             self.log('Camera re-announced itself after our session; not syncing')
             return False
         self.log(f'Camera announced itself (source port {source[1]})')
+        if self.status is not None:
+            self.status.event('Camera woke up', summary=True)
         self._wait_until(self.clock() + self.settle)
         self.handle_wake(self.attempts)
         return True
