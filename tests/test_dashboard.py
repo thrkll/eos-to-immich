@@ -117,6 +117,75 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(OnlySnapshot.calls, 1)
 
 
+class KeyTests(unittest.TestCase):
+    """Bound to 127.0.0.2 with a key, standing in for a LAN address."""
+    KEY = 'placeholder-access-key'
+
+    def setUp(self):
+        self.status = status.Status()
+        try:
+            self.server = dashboard.start(self.status, 0, '127.0.0.2', self.KEY)
+        except OSError as exc:
+            self.skipTest(f'127.0.0.2 not usable here: {exc}')
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.port = self.server.server_address[1]
+
+    def request(self, path, cookie=None, host=None):
+        conn = http.client.HTTPConnection('127.0.0.2', self.port, timeout=5)
+        try:
+            headers = {'Host': host or f'127.0.0.2:{self.port}'}
+            if cookie:
+                headers['Cookie'] = cookie
+            conn.request('GET', path, headers=headers)
+            res = conn.getresponse()
+            return res.status, dict(res.getheaders()), res.read()
+        finally:
+            conn.close()
+
+    def test_without_key_nothing_is_served(self):
+        for path in ('/', '/status.json', '/app.js'):
+            code, _, body = self.request(path)
+            self.assertEqual(code, 401, path)
+            self.assertNotIn(b'camera', body)
+        self.assertEqual(self.request('/status.json?key=wrong')[0], 401)
+        self.assertEqual(self.request('/status.json', cookie=f'{dashboard.COOKIE}=wrong')[0], 401)
+        self.assertEqual(self.request('/status.json', cookie='garbage;;==')[0], 401)
+
+    def test_key_link_sets_cookie_and_redirects_to_clean_url(self):
+        code, headers, _ = self.request(f'/?key={self.KEY}')
+        self.assertEqual(code, 303)
+        self.assertEqual(headers['Location'], '/')
+        cookie = headers['Set-Cookie']
+        self.assertIn('HttpOnly', cookie)
+        self.assertIn('SameSite=Strict', cookie)
+        value = cookie.split(';', 1)[0]
+        self.assertEqual(self.request('/', cookie=value)[0], 200)
+        code, _, body = self.request('/status.json', cookie=value)
+        self.assertEqual(code, 200)
+        self.assertNotIn(self.KEY.encode(), body)
+
+    def test_host_must_be_the_bound_address(self):
+        cookie = f'{dashboard.COOKIE}={self.KEY}'
+        self.assertEqual(self.request('/status.json', cookie=cookie, host='evil.example')[0], 403)
+        self.assertEqual(self.request('/status.json', cookie=cookie, host='192.0.2.77')[0], 403)
+
+    def test_lan_bind_rules(self):
+        for host in ('0.0.0.0', 'myhost', '::', '239.255.255.250'):
+            with self.assertRaises(ValueError, msg=host):
+                dashboard.start(self.status, 0, host, self.KEY)
+        with self.assertRaises(ValueError):
+            dashboard.start(self.status, 0, '192.0.2.5')          # no key
+
+    def test_key_file_is_private_and_stable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            key = dashboard.load_key(tmp)
+            self.assertGreaterEqual(len(key), 24)
+            self.assertEqual(dashboard.load_key(tmp), key)
+            mode = os.stat(os.path.join(tmp, dashboard.KEY_FILE)).st_mode & 0o777
+            self.assertEqual(mode, 0o600)
+
+
 class CliTests(unittest.TestCase):
     def run_cli(self, *extra):
         with mock.patch.object(sys, 'argv', ['eos_sync.py', '--ip', '127.0.0.1', *extra]), \
@@ -128,6 +197,11 @@ class CliTests(unittest.TestCase):
         code, err = self.run_cli('--list', '--dashboard-port', '8080')
         self.assertEqual(code, 2)
         self.assertIn('needs --watch', err)
+
+    def test_bind_needs_port(self):
+        code, err = self.run_cli('--watch', '--dashboard-bind', '192.0.2.5')
+        self.assertEqual(code, 2)
+        self.assertIn('needs --dashboard-port', err)
 
     def test_port_range(self):
         for port in ('0', '65536', '-1'):

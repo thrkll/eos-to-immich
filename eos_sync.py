@@ -573,6 +573,10 @@ def _main():
     parser.add_argument('--dashboard-port', type=int,
                         help='With --watch: serve a read-only status page at http://127.0.0.1:PORT/ '
                              '(this computer only; it never contacts the camera)')
+    parser.add_argument('--dashboard-bind', default='127.0.0.1', metavar='ADDR',
+                        help='Serve the status page on this address of this computer instead, e.g. its '
+                             'LAN address. Not 127.0.0.1 means anyone who can reach it and has the '
+                             'access key (DATA_DIR/dashboard-key, in the printed link) can view it')
     immich_group = parser.add_argument_group('Immich upload')
     immich_group.add_argument('--immich-url', help='Immich base URL, e.g. https://photos.example.com; '
                                                    'enables uploading staged originals after the camera session')
@@ -603,6 +607,8 @@ def _main():
         parser.error('--watch cannot be combined with --list, --file, --upload-only or --immich-check')
     if args.dashboard_port is not None and not args.watch:
         parser.error('--dashboard-port needs --watch')
+    if args.dashboard_bind != '127.0.0.1' and args.dashboard_port is None:
+        parser.error('--dashboard-bind needs --dashboard-port')
     if args.dashboard_port is not None and not 0 < args.dashboard_port < 65536:
         parser.error('--dashboard-port must be between 1 and 65535')
     lock = watch.InstanceLock(args.data_dir)
@@ -714,13 +720,21 @@ def run_watch(args):
 
     server = None
     if getattr(args, 'dashboard_port', None):
+        bind = getattr(args, 'dashboard_bind', '127.0.0.1')
         try:
-            server = dashboard.start(st, args.dashboard_port)
-        except OSError as exc:
-            print(f'FAILED: cannot serve the status page on port {args.dashboard_port}: {exc}',
+            key = None if dashboard.is_loopback(bind) else dashboard.load_key(args.data_dir)
+            server = dashboard.start(st, args.dashboard_port, bind, key)
+        except (OSError, ValueError) as exc:
+            print(f'FAILED: cannot serve the status page on {bind}:{args.dashboard_port}: {exc}',
                   file=sys.stderr, flush=True)
             sys.exit(1)
-        log(f'Status page: http://127.0.0.1:{server.server_address[1]}/')
+        url = f'http://{bind}:{server.server_address[1]}/'
+        if key:
+            # Printed to the console only, not to the activity list on the page.
+            print(f'Status page (LAN, read-only): {url}?key={key}', flush=True)
+            log(f'Status page: {url} (access key in DATA_DIR/{dashboard.KEY_FILE})')
+        else:
+            log(f'Status page: {url}')
     try:
         sock = watch.open_listener()
         try:

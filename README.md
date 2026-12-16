@@ -150,7 +150,11 @@ Watch mode keeps running and syncs every time the camera's Wi-Fi comes on (switc
 python3 eos_sync.py --watch --ip CAMERA_IP --output ./downloads --dashboard-port 8765
 ```
 
-With `--dashboard-port`, watch mode also serves a read-only page at `http://127.0.0.1:8765/` showing the camera state, card counts, download progress, upload totals, free space and recent activity. It refreshes every 4 seconds. The page only shows what the sync process last recorded: opening it never contacts the camera, the catalog or Immich, and it has no buttons. It listens on 127.0.0.1 only, so it can be opened on the computer running eos_sync, or from elsewhere through an SSH tunnel (`ssh -L 8765:127.0.0.1:8765 HOST`). It shows camera filenames. LAN access and Docker port publishing are not implemented yet. Tested with simulated data only; not yet shown with a real camera.
+With `--dashboard-port`, watch mode also serves a read-only page at `http://127.0.0.1:8765/` showing the camera state, card counts, download progress, upload totals, free space and recent activity. It refreshes every 4 seconds. The page only shows what the sync process last recorded: opening it never contacts the camera, the catalog or Immich, and it has no buttons. By default it listens on 127.0.0.1 only, so it can be opened on the computer running eos_sync, or from elsewhere through an SSH tunnel (`ssh -L 8765:127.0.0.1:8765 HOST`).
+
+To open it from another device on your network, add `--dashboard-bind` with this computer's LAN address (one address; `0.0.0.0` is refused). The page then needs an access key: eos_sync creates one in `DATA_DIR/dashboard-key` and prints a link containing it at startup. Opening that link once stores the key in a browser cookie. Anyone with the key who can reach the address can view the page (it shows camera filenames), so use it only on a network you trust; delete the key file and restart to change the key. Docker port publishing is not set up yet.
+
+Checked once with the EOS 80D (2026-12-16): the page opened on a laptop over the LAN during a watch-mode session that downloaded and uploaded 19 files. The layout is a first draft.
 
 ## Planned deployment
 
