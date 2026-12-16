@@ -181,4 +181,4 @@ Run the simulated camera and Immich tests (no camera or server needed):
 python3 -m unittest discover -s tests -v
 ```
 
-Independent community project; not affiliated with Canon or Immich. License to be selected by the maintainer before public release.
+Independent community project; not affiliated with Canon or Immich. Released under the MIT License (see `LICENSE`).
