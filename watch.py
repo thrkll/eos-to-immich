@@ -168,12 +168,16 @@ class Watcher:
         heard_at, self.heard_at = self.heard_at, self.clock()
         if self.status is not None and nts in ('ssdp:alive', 'ssdp:byebye'):
             # Presence only; a missed wake stays visible until the next session.
+            now = self.status.clock()
             state = self.status.snapshot()['camera']['state']
-            if nts == 'ssdp:byebye' and state != 'missed':
-                state = 'asleep'
-            elif nts == 'ssdp:alive' and state in ('unknown', 'asleep'):
-                state = 'awake'
-            self.status.update('camera', last_seen=self.status.clock(), state=state)
+            if nts == 'ssdp:byebye':
+                if state != 'missed':
+                    state = 'asleep'
+                self.status.update('camera', last_seen=now, last_byebye=now, state=state)
+            else:
+                if state in ('unknown', 'asleep'):
+                    state = 'awake'
+                self.status.update('camera', last_seen=now, last_alive=now, state=state)
         if nts == 'ssdp:byebye':
             self.armed = True
             return False
@@ -189,7 +193,9 @@ class Watcher:
             return False
         self.log(f'Camera announced itself (source port {source[1]})')
         if self.status is not None:
-            self.status.event('Camera woke up', summary=True)
+            # last_wake: a real wake, not the camera's re-announcement after a session.
+            self.status.update('camera', state='connecting', last_wake=self.status.clock())
+            self.status.event('Camera joined the Wi-Fi network', summary=True)
         self._wait_until(self.clock() + self.settle)
         self.handle_wake(self.attempts)
         return True

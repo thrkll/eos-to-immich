@@ -13,6 +13,7 @@
 
   <section id="overview" class="overview tone-idle" aria-live="polite">
     <p class="presence"><span id="dot" class="dot dot-unknown" aria-hidden="true"></span><strong id="presence-label">Camera</strong><span id="presence-extra" class="muted"></span></p>
+    <p id="presence-hint" class="hint muted" hidden></p>
     <h1 id="headline">Loading…</h1>
     <p id="subline"></p>
     <div id="progress" hidden>
@@ -36,7 +37,8 @@
         <dl>
           <dt>State</dt><dd id="camera-state">–</dd>
           <dt>Address</dt><dd id="camera-ip">–</dd>
-          <dt>Last heard</dt><dd id="camera-seen">–</dd>
+          <dt>Last announced itself</dt><dd id="camera-alive">–</dd>
+          <dt>Last signed off</dt><dd id="camera-byebye">–</dd>
           <dt>Last session</dt><dd id="camera-session">–</dd>
           <dt>Last successful session</dt><dd id="camera-success">–</dd>
           <dt>Next attempt</dt><dd id="camera-next">–</dd>

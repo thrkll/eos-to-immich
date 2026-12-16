@@ -3,18 +3,19 @@
 // error messages are shown as plain text.
 const POLL_MS = 1000;      // reads an in-memory snapshot only; paused while the tab is hidden
 const STALE_S = 180;      // not heard this long: the camera is probably off (its sign-off can get lost)
+const GRACE_S = 8;        // a sign-off followed within seconds by an announcement is a re-announce
 
 const CAMERA_STATES = {
   unknown: 'Not reachable or not seen yet',
-  awake: 'Awake (announced itself on the network)',
-  asleep: 'Asleep or Wi-Fi off',
+  awake: 'On Wi-Fi (announced itself)',
+  asleep: 'Left Wi-Fi (signed off)',
   connecting: 'Connecting',
   scanning: 'Session open: reading the card',
   downloading: 'Session open: downloading',
   idle: 'Session finished',
   cooldown: 'Waiting to retry',
   error: 'Last session failed',
-  missed: 'Woke up but could not be reached',
+  missed: 'Was on Wi-Fi, but the connection failed',
 };
 const IMMICH_STATES = {
   unknown: 'No upload pass yet',
@@ -60,25 +61,53 @@ function ago(t, now) {
   return since(t, now) + ' (' + new Date(t * 1000).toLocaleString() + ')';
 }
 
+// What the page can observe is the camera's presence on the Wi-Fi network (its SSDP
+// announcements), not whether it is switched on.
+function network(st) {
+  const cam = st.camera, now = st.now;
+  if (cam.last_alive === null || cam.last_alive === undefined) {
+    return cam.last_byebye ? {on: false, why: 'left'} : {on: false, why: 'never'};
+  }
+  const leftAfter = cam.last_byebye !== null && cam.last_byebye > cam.last_alive;
+  // On every wake and re-announcement the camera signs off and announces itself again
+  // about 2 s later: a fresh sign-off is not yet "gone".
+  if (leftAfter && now - cam.last_byebye >= GRACE_S) return {on: false, why: 'left'};
+  if (now - cam.last_alive >= STALE_S && !leftAfter) return {on: false, why: 'silent'};
+  return {on: true};
+}
+
+function upToDate(st) {
+  const cam = st.camera;
+  // Synced since the camera last woke (its re-announcement after a session is no wake).
+  return network(st).on && cam.last_success !== null && cam.last_wake !== null &&
+    cam.last_success >= cam.last_wake;
+}
+
 // The one-sentence answer to "is everything backed up?", most urgent first.
 function overview(st) {
   const cam = st.camera, im = st.immich, local = st.local, tr = st.transfer, now = st.now;
   const pending = local ? local.upload_pending : 0;
   const sto = st.storage;
+  const done = im.enabled ? 'backed up' : 'saved on the server';
   if (tr) {
     const copied = st.session.downloaded;
     return {tone: 'busy', title: 'Copying photos from the camera…',
-            line: copied ? plural(copied, 'file') + ' copied so far' : 'Keep the camera on until this finishes'};
+            line: (copied ? plural(copied, 'file') + ' copied so far. ' : '') + 'Keep the camera on until this finishes'};
   }
-  if (cam.state === 'connecting' || cam.state === 'scanning') {
-    return {tone: 'busy', title: 'Looking for new photos on the camera…', line: 'Keep the camera on until this finishes'};
+  if (cam.state === 'connecting') {
+    return {tone: 'busy', title: 'Camera found, connecting…', line: 'Keep the camera on until this finishes'};
   }
-  if (im.enabled && im.state === 'uploading') {
-    return {tone: 'busy', title: 'Uploading to Immich…', line: pending ? plural(pending, 'file') + ' to go' : ''};
+  if (cam.state === 'scanning') {
+    return {tone: 'busy', title: 'Checking the camera for new photos…', line: 'Keep the camera on until this finishes'};
   }
   if (cam.state === 'cooldown') {
     const wait = cam.next_attempt ? Math.max(0, Math.round(cam.next_attempt - now)) : null;
-    return {tone: 'busy', title: 'Connecting to the camera…', line: wait !== null ? 'Next try in ' + wait + ' s' : ''};
+    return {tone: 'busy', title: 'The camera did not answer, trying again…',
+            line: (wait !== null ? 'Next try in ' + wait + ' s. ' : '') + 'Keep the camera on'};
+  }
+  if (im.enabled && im.state === 'uploading') {
+    return {tone: 'busy', title: 'Uploading to Immich…',
+            line: (pending ? plural(pending, 'file') + ' to go. ' : '') + 'The camera can be switched off'};
   }
   if (sto.free !== null && sto.min_free !== null && sto.free < sto.min_free) {
     return {tone: 'warn', title: 'The server is running out of space',
@@ -86,48 +115,50 @@ function overview(st) {
   }
   if (im.enabled && im.state === 'error') {
     return {tone: 'warn', title: "Can't upload to Immich",
-            line: 'Your photos are safe on the server and are uploaded when Immich is reachable again'};
+            line: 'The photos are safe on the server and are uploaded when Immich is reachable again'};
   }
   if (cam.state === 'missed') {
-    return {tone: 'warn', title: "The camera woke up but couldn't be reached",
-            line: 'Trying again the next time it wakes'};
+    return {tone: 'warn', title: "Couldn't copy from the camera",
+            line: 'New photos are copied the next time it joins the network. If this keeps happening, check the camera is still paired'};
   }
   if (im.enabled && pending) {
     return {tone: 'warn', title: plural(pending, 'file') + ' waiting to upload to Immich',
-            line: 'Tried again after the next camera visit'};
+            line: 'Uploading is tried again after the next camera visit'};
   }
   if (!local) return {tone: 'idle', title: 'Starting…', line: ''};
   if (!cam.last_success && !local.staged) {
-    return {tone: 'idle', title: 'Waiting for the camera',
-            line: 'Switch the camera on with its Wi-Fi connected to this network'};
+    return {tone: 'idle', title: 'Waiting for the camera', line: ''};
   }
-  return {tone: 'ok', title: im.enabled ? 'All photos are backed up' : 'All photos are saved on the server', line: ''};
+  if (upToDate(st)) {
+    return {tone: 'ok', title: 'Up to date: all new photos from the camera are ' + done, line: ''};
+  }
+  return {tone: 'ok', title: 'All photos copied so far are ' + done,
+          line: 'New photos are copied the next time the camera joins the Wi-Fi network'};
 }
 
 // Camera indicator: colour plus words (the colour alone is not the message).
 function presence(st) {
   const cam = st.camera, now = st.now;
-  const heard = cam.last_seen !== null && now - cam.last_seen < STALE_S;
-  let dot, label;
-  if (cam.state === 'connecting' || cam.state === 'cooldown') {
-    dot = 'busy'; label = 'Connecting to the camera';
-  } else if (cam.state === 'scanning') {
-    dot = 'busy'; label = 'Camera connected, checking for new photos';
-  } else if (cam.state === 'downloading') {
-    dot = 'busy'; label = 'Camera connected, copying photos';
-  } else if (cam.state === 'missed') {
-    dot = 'off'; label = "Camera couldn't be reached";
-  } else if (['awake', 'idle', 'error'].includes(cam.state) && heard) {
-    dot = 'on'; label = 'Camera on';
-  } else if (cam.last_seen !== null) {
-    dot = 'off'; label = 'Camera off or asleep';
-  } else {
-    dot = 'unknown'; label = 'Camera not seen yet';
+  const net = network(st);
+  const joinHint = 'After switching the camera on or waking it, it usually takes 10–15 seconds to join the network.';
+  if (cam.state === 'connecting') return {dot: 'busy', label: 'Camera on Wi-Fi, connecting', extra: '', hint: ''};
+  if (cam.state === 'cooldown') return {dot: 'busy', label: 'Camera on Wi-Fi, retrying the connection', extra: '', hint: ''};
+  if (cam.state === 'scanning') return {dot: 'busy', label: 'Connected, checking for new photos', extra: '', hint: ''};
+  if (cam.state === 'downloading') return {dot: 'busy', label: 'Connected, copying photos', extra: '', hint: ''};
+  const synced = cam.last_success ? 'last synced ' + since(cam.last_success, now) : '';
+  if (cam.state === 'missed') {
+    return {dot: 'off', label: 'Could not connect to the camera', extra: synced, hint: ''};
   }
-  const parts = [];
-  if (cam.last_success) parts.push('last synced ' + since(cam.last_success, now));
-  else if (dot === 'off' && cam.last_seen) parts.push('last seen ' + since(cam.last_seen, now));
-  return {dot: dot, label: label, extra: parts.join(', ')};
+  if (net.on) return {dot: 'on', label: 'Camera on Wi-Fi', extra: synced, hint: ''};
+  if (net.why === 'never') {
+    return {dot: 'unknown', label: 'Camera not seen on Wi-Fi yet', extra: '', hint: joinHint};
+  }
+  if (net.why === 'silent') {
+    return {dot: 'off', label: 'Camera not heard from for ' + since(cam.last_alive, now).replace(' ago', ''),
+            extra: synced, hint: 'It is probably off, asleep or out of range. ' + joinHint};
+  }
+  return {dot: 'off', label: 'Camera not on Wi-Fi', extra: [cam.last_byebye ? 'left ' + since(cam.last_byebye, now) : '', synced].filter(Boolean).join(', '),
+          hint: 'Off, asleep or out of range. ' + joinHint};
 }
 
 function activity(list, events, now, empty) {
@@ -158,6 +189,8 @@ function render(st) {
   document.getElementById('dot').className = 'dot dot-' + pr.dot;
   set('presence-label', pr.label);
   set('presence-extra', pr.extra ? ' · ' + pr.extra : '');
+  set('presence-hint', pr.hint);
+  document.getElementById('presence-hint').hidden = !pr.hint;
 
   const tr = st.transfer;
   document.getElementById('progress').hidden = !tr;
@@ -174,7 +207,8 @@ function render(st) {
   const cam = st.camera;
   set('camera-state', CAMERA_STATES[cam.state] || cam.state);
   set('camera-ip', cam.ip || '–');
-  set('camera-seen', ago(cam.last_seen, now));
+  set('camera-alive', ago(cam.last_alive, now));
+  set('camera-byebye', ago(cam.last_byebye, now));
   set('camera-session', ago(cam.last_session, now));
   set('camera-success', ago(cam.last_success, now));
   set('camera-next', cam.next_attempt ? 'in ' + Math.max(0, Math.round(cam.next_attempt - now)) + ' s' : '–');

@@ -223,9 +223,14 @@ class WatcherStatusTests(unittest.TestCase):
         w.poll()
         self.assertEqual(self.st.snapshot()['camera']['state'], 'asleep')
         self.assertEqual(self.st.snapshot()['camera']['last_seen'], self.script.now + 1e9)
+        self.assertIsNone(self.st.snapshot()['camera']['last_alive'])
+        self.assertEqual(self.st.snapshot()['camera']['last_byebye'], self.script.now + 1e9)
         w.recv = Script([(0, p) for p in wake(54934)[3:]]).recv
-        w.poll()
-        self.assertEqual(self.st.snapshot()['camera']['state'], 'awake')
+        w.poll()          # the first alive after a byebye is a wake: connecting from the start
+        cam = self.st.snapshot()['camera']
+        self.assertEqual(cam['state'], 'connecting')
+        self.assertEqual(cam['last_wake'], cam['last_alive'])
+        self.assertEqual(cam['last_alive'], self.script.now + 1e9 - watch.SETTLE)   # before the settle pause
 
     def test_cooldown_shows_next_attempt(self):
         seen = []
@@ -238,7 +243,7 @@ class WatcherStatusTests(unittest.TestCase):
         w.sleep = sleep
         with self.assertRaises(Exception):
             w.run(startup_attempt=False)
-        self.assertEqual([e['text'] for e in self.st.snapshot()['summary']], ['Camera woke up'])
+        self.assertEqual([e['text'] for e in self.st.snapshot()['summary']], ['Camera joined the Wi-Fi network'])
         cooling = [c for c in seen if c['state'] == 'cooldown']
         self.assertTrue(cooling)
         self.assertIsNotNone(cooling[0]['next_attempt'])

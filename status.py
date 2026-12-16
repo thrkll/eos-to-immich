@@ -17,7 +17,10 @@ PROGRESS_INTERVAL = 0.5  # seconds between transfer progress updates
 def _initial():
     return {
         'started': time.time(),
-        'camera': {'ip': None, 'state': 'unknown', 'last_seen': None, 'last_session': None,
+        # last_alive/last_byebye: the camera's SSDP announcements (on / leaving the Wi-Fi
+        # network). The camera's power state itself is not observable.
+        'camera': {'ip': None, 'state': 'unknown', 'last_seen': None, 'last_alive': None,
+                   'last_byebye': None, 'last_wake': None, 'last_session': None,
                    'last_success': None, 'last_error': None, 'next_attempt': None},
         # Counts from the last finished scan; 'complete' is False for --limit or a stopped scan.
         'card': {'objects': None, 'media': None, 'complete': False, 'as_of': None},
