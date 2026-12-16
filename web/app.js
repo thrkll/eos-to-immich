@@ -1,7 +1,8 @@
 'use strict';
 // Polls /status.json and fills the page. Text only (no innerHTML): filenames and
 // error messages are shown as plain text.
-const POLL_MS = 4000;
+const POLL_MS = 1000;      // reads an in-memory snapshot only; paused while the tab is hidden
+const STALE_S = 180;      // not heard this long: the camera is probably off (its sign-off can get lost)
 
 const CAMERA_STATES = {
   unknown: 'Not reachable or not seen yet',
@@ -103,14 +104,30 @@ function overview(st) {
   return {tone: 'ok', title: im.enabled ? 'All photos are backed up' : 'All photos are saved on the server', line: ''};
 }
 
+// Camera indicator: colour plus words (the colour alone is not the message).
 function presence(st) {
   const cam = st.camera, now = st.now;
+  const heard = cam.last_seen !== null && now - cam.last_seen < STALE_S;
+  let dot, label;
+  if (cam.state === 'connecting' || cam.state === 'cooldown') {
+    dot = 'busy'; label = 'Connecting to the camera';
+  } else if (cam.state === 'scanning') {
+    dot = 'busy'; label = 'Camera connected, checking for new photos';
+  } else if (cam.state === 'downloading') {
+    dot = 'busy'; label = 'Camera connected, copying photos';
+  } else if (cam.state === 'missed') {
+    dot = 'off'; label = "Camera couldn't be reached";
+  } else if (['awake', 'idle', 'error'].includes(cam.state) && heard) {
+    dot = 'on'; label = 'Camera on';
+  } else if (cam.last_seen !== null) {
+    dot = 'off'; label = 'Camera off or asleep';
+  } else {
+    dot = 'unknown'; label = 'Camera not seen yet';
+  }
   const parts = [];
-  if (['awake', 'idle', 'connecting', 'scanning', 'downloading', 'cooldown'].includes(cam.state)) parts.push('Camera is on');
-  else if (cam.state === 'asleep') parts.push('Camera is asleep');
-  else if (cam.last_seen) parts.push('Camera last seen ' + since(cam.last_seen, now));
   if (cam.last_success) parts.push('last synced ' + since(cam.last_success, now));
-  return parts.join(' · ');
+  else if (dot === 'off' && cam.last_seen) parts.push('last seen ' + since(cam.last_seen, now));
+  return {dot: dot, label: label, extra: parts.join(', ')};
 }
 
 function activity(list, events, now, empty) {
@@ -137,7 +154,10 @@ function render(st) {
   set('headline', o.title);
   set('subline', o.line);
   document.getElementById('subline').hidden = !o.line;
-  set('presence', presence(st));
+  const pr = presence(st);
+  document.getElementById('dot').className = 'dot dot-' + pr.dot;
+  set('presence-label', pr.label);
+  set('presence-extra', pr.extra ? ' · ' + pr.extra : '');
 
   const tr = st.transfer;
   document.getElementById('progress').hidden = !tr;
@@ -201,4 +221,5 @@ async function poll() {
 }
 
 poll();
-setInterval(poll, POLL_MS);
+setInterval(function () { if (!document.hidden) poll(); }, POLL_MS);
+document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });
