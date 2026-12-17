@@ -2,116 +2,183 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>EOS to Immich</title>
+<meta name="theme-color" content="#2f6db5">
+<meta name="apple-mobile-web-app-title" content="EOS to Immich">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-180.png">
+<link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="stylesheet" href="/style.css">
 <script src="/app.js" defer></script>
 <script src="/setup.js" defer></script>
 </head>
 <body>
+<header class="top">
+  <div class="top-inner">
+    <img src="/icon-180.png" alt="" class="logo" width="32" height="32">
+    <span class="brand">EOS to Immich</span>
+    <button type="button" id="open-settings" class="ghost" hidden>Settings</button>
+    <button type="button" id="close-settings" class="ghost" hidden>Done</button>
+  </div>
+</header>
+
 <main>
-  <p class="brand">EOS to Immich</p>
+  <p id="conn" class="alert" hidden></p>
 
-  <section id="setup" class="setup" hidden>
-    <h1>Set up EOS to Immich</h1>
-    <p class="muted">Three steps. Your photos start backing up when they are done.</p>
-
-    <div class="step" id="step-immich">
-      <h2><span class="num" id="num-immich">1</span> Connect to Immich</h2>
-      <p id="immich-done" class="done" hidden></p>
-      <form id="immich-form" novalidate>
-        <label for="immich-url">Immich address</label>
-        <input id="immich-url" name="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off"
-               spellcheck="false" placeholder="http://192.168.1.10:2283">
-        <p class="hint muted">The address you open Immich at, including the port.</p>
-        <label for="immich-key">Immich API key</label>
-        <input id="immich-key" name="key" type="password" autocomplete="off" spellcheck="false">
-        <p class="hint muted" id="key-saved-hint" hidden>A key is saved. Leave this empty to keep it.</p>
-        <details class="howto">
-          <summary>How to create the key</summary>
-          <ol>
-            <li>In Immich, open <strong>Account settings → API keys → New API key</strong>.</li>
-            <li>Name it, for example <em>EOS to Immich</em>.</li>
-            <li>Give it only these permissions:
-              <ul>
-                <li><code>asset.upload</code>: needed, to upload photos</li>
-                <li><code>album.read</code>, <code>album.create</code>, <code>albumAsset.create</code>: only for albums per day</li>
-              </ul>
-              It never needs permission to delete, change or download your photos.</li>
-            <li>Copy the key and paste it here.</li>
-          </ol>
-        </details>
-        <button type="submit" id="immich-save">Connect</button>
-        <p class="error" id="immich-error" role="alert" hidden></p>
-      </form>
-    </div>
-
-    <div class="step" id="step-camera">
-      <h2><span class="num" id="num-camera">2</span> Connect the camera</h2>
-      <p id="camera-done" class="done" hidden></p>
-      <div id="camera-todo">
-        <ol>
-          <li>On the camera, open the Wi-Fi function and choose <strong>Connect to smartphone</strong>.</li>
-          <li>Add a new device (keep any phone you already paired), and join your <strong>home Wi-Fi network</strong>, the same one as this server.</li>
-          <li>Leave the camera waiting for the phone. When it asks whether to connect to <strong id="client-name">EOS-Immich</strong>, choose <strong>OK</strong>.</li>
-        </ol>
-        <p class="waiting" id="camera-wait">Waiting for the camera to appear on the network…</p>
-      </div>
-    </div>
-
-    <div class="step" id="step-choices">
-      <h2><span class="num" id="num-choices">3</span> Choose what to back up</h2>
-      <p class="muted" id="choices-wait">Available once the camera is connected.</p>
-      <form id="choices-form" hidden novalidate>
-        <fieldset id="backlog-field">
-          <legend id="backlog-legend">Photos already on the card</legend>
-          <label class="choice"><input type="radio" name="backlog" value="skip" checked>
-            <span><strong>Only new photos</strong>, taken from now on</span></label>
-          <label class="choice"><input type="radio" name="backlog" value="download">
-            <span><strong>Everything</strong> on the card as well (the first backup can take hours)</span></label>
-        </fieldset>
-        <fieldset>
-          <legend>Photo format</legend>
-          <label class="choice"><input type="radio" name="photo_format" value="both" checked><span>RAW and JPEG (two photos in Immich for each shot)</span></label>
-          <label class="choice"><input type="radio" name="photo_format" value="jpeg"><span>JPEG only</span></label>
-          <label class="choice"><input type="radio" name="photo_format" value="raw"><span>RAW only</span></label>
-          <p class="hint muted">Videos are always included.</p>
-        </fieldset>
-        <fieldset>
-          <legend>In Immich and on this server</legend>
-          <label class="choice"><input type="checkbox" name="immich_day_albums"><span>Also put photos in an album per day, such as “2026-12-16”</span></label>
-          <label class="choice"><input type="checkbox" name="delete_after_upload" checked><span>Free space on this server: delete each photo here once Immich has it. Photos on the camera are never deleted.</span></label>
-        </fieldset>
-        <button type="submit" id="choices-save">Save</button>
-        <p class="error" id="choices-error" role="alert" hidden></p>
-        <p class="done" id="choices-done" hidden></p>
-      </form>
-    </div>
-  </section>
-
-  <section id="overview" class="overview tone-idle" aria-live="polite">
+  <!-- Status: the one-line answer first -->
+  <section id="overview" class="card overview tone-idle" aria-live="polite">
     <p class="presence"><span id="dot" class="dot dot-unknown" aria-hidden="true"></span><strong id="presence-label">Camera</strong><span id="presence-extra" class="muted"></span></p>
     <p id="presence-hint" class="hint muted" hidden></p>
     <h1 id="headline">Loading…</h1>
     <p id="subline"></p>
     <div id="progress" hidden>
       <progress id="progress-bar" max="1" value="0"></progress>
-      <p id="progress-text" class="muted"></p>
+      <p id="progress-text" class="muted small"></p>
     </div>
   </section>
 
-  <p id="conn" class="alert" hidden></p>
+  <!-- Setup (first run) and Settings (later) -->
+  <section id="setup" class="card setup" hidden>
+    <h2 class="section-title" id="setup-title">Set up</h2>
+    <p class="muted" id="setup-intro">Three steps, a few minutes. Your photos start backing up when they are done.</p>
 
-  <section class="plain">
-    <h2>Recent activity</h2>
+    <div class="step" id="step-immich">
+      <h3><span class="num" id="num-immich">1</span> Connect to Immich</h3>
+      <p id="immich-done" class="done" hidden></p>
+      <form id="immich-form" novalidate>
+        <label for="immich-url">Immich address</label>
+        <input id="immich-url" name="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off"
+               spellcheck="false" placeholder="http://192.168.1.10:2283">
+        <p class="hint muted">The address you open Immich at, with the port.</p>
+        <label for="immich-key">Immich API key</label>
+        <input id="immich-key" name="key" type="password" autocomplete="off" spellcheck="false">
+        <p class="hint muted" id="key-saved-hint" hidden>A key is saved. Leave this empty to keep it.</p>
+        <details class="howto">
+          <summary>How do I get an API key?</summary>
+          <ol>
+            <li>In Immich, open <strong>Account settings → API keys → New API key</strong>.</li>
+            <li>Name it, for example <em>EOS to Immich</em>.</li>
+            <li>It needs these permissions:
+              <ul>
+                <li><code>asset.upload</code> to upload your photos</li>
+                <li><code>album.read</code>, <code>album.create</code> and <code>albumAsset.create</code>, only if you want an album per day</li>
+              </ul>
+              It never needs permission to delete, change or download photos.</li>
+            <li>Copy the key and paste it here.</li>
+          </ol>
+        </details>
+        <button type="submit" id="immich-save" class="primary">Connect</button>
+        <p class="error" id="immich-error" role="alert" hidden></p>
+      </form>
+    </div>
+
+    <div class="step" id="step-camera">
+      <h3><span class="num" id="num-camera">2</span> Connect the camera</h3>
+      <p id="camera-done" class="done" hidden></p>
+      <div id="camera-todo">
+        <ol>
+          <li>On the camera, open the Wi-Fi function and choose <strong>Connect to smartphone</strong>.</li>
+          <li>Add a new device (any phone you already paired is kept) and join your <strong>home Wi-Fi network</strong>, the same one as this server.</li>
+          <li>Leave the camera waiting for the phone. When it asks whether to connect to <strong>EOS-Immich</strong>, choose <strong>OK</strong>.</li>
+        </ol>
+        <p class="waiting" id="camera-wait"><span class="spinner" aria-hidden="true"></span><span id="camera-wait-text">Waiting for the camera to appear on the network…</span></p>
+      </div>
+    </div>
+
+    <div class="step" id="step-choices">
+      <h3><span class="num" id="num-choices">3</span> <span id="choices-title">Choose what to back up</span></h3>
+      <p class="muted" id="choices-wait">Available once the camera is connected.</p>
+      <form id="choices-form" hidden novalidate>
+        <fieldset id="backlog-field">
+          <legend>Photos already on the card</legend>
+          <label class="choice"><input type="radio" name="backlog" value="skip" checked>
+            <span><strong>Only new photos</strong><small>Photos taken from now on.</small></span></label>
+          <label class="choice"><input type="radio" name="backlog" value="download">
+            <span><strong>Everything on the card too</strong><small>The first backup can take hours with a full card.</small></span></label>
+        </fieldset>
+        <fieldset>
+          <legend>Back up</legend>
+          <label class="choice"><input type="checkbox" name="include" value="jpeg" checked><span><strong>JPEG photos</strong></span></label>
+          <label class="choice"><input type="checkbox" name="include" value="raw" checked><span><strong>RAW photos</strong><small>CR2 and CR3. With JPEG too, each shot appears twice in Immich.</small></span></label>
+          <label class="choice"><input type="checkbox" name="include" value="video" checked><span><strong>Videos</strong></span></label>
+        </fieldset>
+        <fieldset>
+          <legend>Options</legend>
+          <label class="choice"><input type="checkbox" name="immich_day_albums"><span><strong>An album per day in Immich</strong><small>Named after the day, such as “2026-12-16”.</small></span></label>
+          <label class="choice"><input type="checkbox" name="delete_after_upload" checked><span><strong>Free up space on this server</strong><small>Delete the copy here once Immich has the photo. Nothing on the camera is ever deleted.</small></span></label>
+        </fieldset>
+        <button type="submit" id="choices-save" class="primary">Save</button>
+        <p class="error" id="choices-error" role="alert" hidden></p>
+        <p class="done" id="choices-done" hidden></p>
+      </form>
+    </div>
+  </section>
+
+  <!-- Keep the address -->
+  <section id="save-page" class="card save" hidden>
+    <h2 class="section-title">Keep this page handy</h2>
+    <p>Its address is <strong class="address" id="page-address">eos-to-immich.local</strong></p>
+    <p id="save-how"></p>
+    <button type="button" id="save-dismiss" class="ghost">Done, hide this</button>
+  </section>
+
+  <section class="card">
+    <h2 class="section-title">Recent activity</h2>
     <ol id="summary" class="activity"></ol>
   </section>
 
-  <details id="details">
-    <summary>Details</summary>
+  <section class="card faq">
+    <h2 class="section-title">Questions</h2>
+    <details>
+      <summary>Do I have to keep the camera on?</summary>
+      <p>No. When you are home, switch the camera on or half-press the shutter button. New photos are copied a few seconds later, and photos you take while the camera stays on are copied as you take them. About a minute after your last photo the camera is left alone, so it can switch itself off as usual.</p>
+      <p>If the camera switches off in the middle of copying, nothing is lost: that photo is copied again the next time.</p>
+    </details>
+    <details>
+      <summary>Can I delete photos from the memory card?</summary>
+      <p>Yes, once they are in Immich. When this page says your photos are backed up, they are safely in Immich and you can delete them or format the card in the camera.</p>
+      <p>This service never deletes or changes anything on the card. A photo you delete before it was copied is not backed up, so if in doubt, look for it in Immich first.</p>
+    </details>
+    <details>
+      <summary>What happens when I am away from home?</summary>
+      <p>Nothing changes: your photos stay on the card. When you are back home, switch the camera on (or half-press the shutter button) and they are copied and uploaded.</p>
+    </details>
+    <details>
+      <summary>Does it drain the camera's battery?</summary>
+      <p>It never wakes the camera: it waits until the camera joins your Wi-Fi by itself. While the camera is on, it checks for new photos every few seconds, which keeps the camera awake; it stops about a minute after your last photo so the camera can switch off.</p>
+    </details>
+    <details>
+      <summary>Can I still use the Canon app on my phone?</summary>
+      <p>Yes. This service has its own connection on the camera and your phone's connection is kept. The camera talks to one of them at a time. After using the phone, make sure the camera joins your home Wi-Fi again, or photos are not backed up.</p>
+    </details>
+    <details>
+      <summary>Where do my photos end up?</summary>
+      <p>In the Immich account the API key belongs to, as the original files with all their details (date, camera settings, location if recorded). With “An album per day”, also in an album for each day.</p>
+    </details>
+    <details>
+      <summary>Do my photos leave my home?</summary>
+      <p>Only to your own Immich server. There is no cloud service in between.</p>
+    </details>
+    <details>
+      <summary>Why does it take a few seconds after switching the camera on?</summary>
+      <p>The camera first has to join your Wi-Fi network, which usually takes 10 to 15 seconds. Then copying starts.</p>
+    </details>
+    <details>
+      <summary>What if Immich or this server is off?</summary>
+      <p>Photos stay on the camera until this server is running. Photos already copied wait on this server and are uploaded as soon as Immich can be reached again.</p>
+    </details>
+    <details>
+      <summary>Which cameras work?</summary>
+      <p>Tested with the Canon EOS 80D. Other Canon EOS cameras with a “Connect to smartphone” Wi-Fi function may work, but have not been tested yet.</p>
+    </details>
+  </section>
+
+  <details id="details" class="card technical">
+    <summary>Technical details</summary>
     <div class="grid">
       <section>
-        <h2>Camera</h2>
+        <h3>Camera</h3>
         <dl>
           <dt>State</dt><dd id="camera-state">–</dd>
           <dt>Address</dt><dd id="camera-ip">–</dd>
@@ -124,7 +191,7 @@
         </dl>
       </section>
       <section>
-        <h2>Card</h2>
+        <h3>Card</h3>
         <dl>
           <dt>Objects</dt><dd id="card-objects">–</dd>
           <dt>Media files</dt><dd id="card-media">–</dd>
@@ -134,7 +201,7 @@
         </dl>
       </section>
       <section>
-        <h2>Immich</h2>
+        <h3>Immich</h3>
         <dl>
           <dt>State</dt><dd id="immich-state">–</dd>
           <dt>Last pass</dt><dd id="immich-pass">–</dd>
@@ -146,9 +213,9 @@
         </dl>
       </section>
       <section>
-        <h2>This server</h2>
+        <h3>This server</h3>
         <dl>
-          <dt>Originals saved</dt><dd id="local-staged">–</dd>
+          <dt>Originals copied</dt><dd id="local-staged">–</dd>
           <dt>Incomplete downloads</dt><dd id="local-incomplete">–</dd>
           <dt>On the card at setup (skipped)</dt><dd id="local-skipped">–</dd>
           <dt>Free space</dt><dd id="storage-free">–</dd>
@@ -156,15 +223,13 @@
         </dl>
       </section>
       <section class="wide">
-        <h2>Log</h2>
+        <h3>Log</h3>
         <ol id="events" class="activity"></ol>
       </section>
     </div>
   </details>
 
-  <p class="settings-link"><button type="button" id="open-settings" class="link" hidden>Settings</button></p>
-
-  <footer class="muted">No password: anyone on your home network can open this page and change the settings. Opening it never contacts the camera.</footer>
+  <footer class="muted small">No password: anyone on your home network can open this page and change the settings. Opening it never contacts the camera.</footer>
 </main>
 </body>
 </html>

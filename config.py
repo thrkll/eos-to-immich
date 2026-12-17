@@ -21,6 +21,8 @@ SETTINGS = {
     'delete_after_upload': (bool, None),
     'output': (str, lambda v: None if v else 'must not be empty'),
     'min_free_gb': ((int, float), lambda v: None if v >= 0 else 'must be nonnegative'),
+    'include': (list, lambda v: None if v and all(k in ('jpeg', 'raw', 'video') for k in v)
+                and len(set(v)) == len(v) else 'must list one or more of jpeg, raw, video'),
     'backlog': (str, lambda v: None if v in ('skip', 'download') else 'must be skip or download'),
 }
 

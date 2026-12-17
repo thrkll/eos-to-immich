@@ -15,7 +15,7 @@ from dashboard import ActionError
 KEY_FILE = 'immich-api-key'
 # Settings the page may change. 'output' is left to the command line or the
 # container's volume, where it belongs.
-PAGE_SETTINGS = ('photo_format', 'immich_day_albums', 'delete_after_upload', 'backlog')
+PAGE_SETTINGS = ('include', 'immich_day_albums', 'delete_after_upload', 'backlog')
 
 
 def normalise_url(text):
@@ -129,6 +129,8 @@ class Actions:
             if key and url:
                 self._check(url, key, albums=True)
         merged = dict(saved, **payload)
+        if 'include' in payload:
+            merged.pop('photo_format', None)     # the older setting; include replaces it
         try:
             config.save(self.data_dir, merged)
         except ValueError as exc:

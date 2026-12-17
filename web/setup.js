@@ -1,21 +1,17 @@
 'use strict';
-// Setup steps and settings. app.js calls window.eosSetup(status) after every poll.
-// The forms are filled from /settings.json once (and after each save), never while
-// the user is typing. The Immich API key is write-only: the page never receives it.
+// Setup steps, settings and the "keep this page" box. app.js calls window.eosSetup(status)
+// after every poll. Forms are filled from /settings.json once (and after each save),
+// never while the user is typing. The Immich API key is write-only: never sent back.
 (function () {
   let view = null;          // /settings.json
   let settingsOpen = false;
   let editingImmich = false;
   let last = null;          // last status snapshot
+  const KINDS = ['jpeg', 'raw', 'video'];
 
   const $ = function (id) { return document.getElementById(id); };
-
   function show(id, on) { $(id).hidden = !on; }
-
-  function message(id, text) {
-    $(id).textContent = text || '';
-    $(id).hidden = !text;
-  }
+  function message(id, text) { $(id).textContent = text || ''; $(id).hidden = !text; }
 
   async function post(path, payload) {
     const res = await fetch(path, {
@@ -35,6 +31,14 @@
     if (!res.ok) return;
     view = await res.json();
     fill();
+    if (last) render(last);
+  }
+
+  function includeFrom(s) {
+    if (s.include) return s.include;
+    if (s.photo_format === 'jpeg') return ['jpeg', 'video'];
+    if (s.photo_format === 'raw') return ['raw', 'video'];
+    return KINDS;
   }
 
   function fill() {
@@ -43,13 +47,16 @@
     $('immich-key').value = '';
     show('key-saved-hint', view.immich_key_saved);
     const form = $('choices-form');
-    const format = s.photo_format || 'both';
-    form.querySelector('input[name=photo_format][value=' + format + ']').checked = true;
+    const include = includeFrom(s);
+    form.querySelectorAll('input[name=include]').forEach(function (box) {
+      box.checked = include.indexOf(box.value) >= 0;
+    });
     form.elements.immich_day_albums.checked = !!s.immich_day_albums;
-    form.elements.delete_after_upload.checked = s.delete_after_upload === null ? true : !!s.delete_after_upload;
+    form.elements.delete_after_upload.checked = s.delete_after_upload === null || s.delete_after_upload === undefined
+      ? true : !!s.delete_after_upload;
     if (s.backlog) form.querySelector('input[name=backlog][value=' + s.backlog + ']').checked = true;
     const fixed = view.fixed_by_options || [];
-    ['photo_format', 'immich_day_albums', 'delete_after_upload', 'backlog'].forEach(function (name) {
+    ['include', 'immich_day_albums', 'delete_after_upload', 'backlog'].forEach(function (name) {
       form.querySelectorAll('input[name=' + name + ']').forEach(function (input) {
         input.disabled = fixed.indexOf(name) >= 0;
       });
@@ -69,12 +76,34 @@
         ', connecting… If the camera asks whether to connect, choose OK.';
     }
     if (cam.state === 'error' || cam.state === 'missed') {
-      return "The camera was found but didn't accept the connection" +
-        (cam.last_error ? ' (' + cam.last_error + ')' : '') +
-        '. Check that it is waiting for the smartphone, then switch the camera off and on to try again.';
+      return "The camera was found but didn't accept the connection. Check that it is waiting for " +
+        'the smartphone, then switch the camera off and on to try again.';
     }
     if (cam.ip) return 'Camera seen at ' + cam.ip + '. Waiting for it to connect…';
     return 'Waiting for the camera to appear on the network…';
+  }
+
+  // "Keep this page handy": once setup is done, until dismissed or opened as an app.
+  function saveBox(complete) {
+    const installed = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+    let dismissed = false;
+    try { dismissed = localStorage.getItem('eos-save-dismissed') === '1'; } catch (e) { /* private mode */ }
+    show('save-page', complete && !installed && !dismissed);
+    const host = location.host;
+    const isAddress = /^[\d.:]+$/.test(host);
+    $('page-address').textContent = host + (isAddress ? ' (or eos-to-immich.local on most devices)' : '');
+    const ua = navigator.userAgent;
+    let how;
+    if (/iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
+      how = 'Tap the Share button, then “Add to Home Screen”. It then opens like an app.';
+    } else if (/Android/.test(ua)) {
+      how = 'Open the browser menu (⋮), then “Add to Home screen”. It then opens like an app.';
+    } else if (/Mac/.test(ua)) {
+      how = 'Press ⌘D to bookmark it.';
+    } else {
+      how = 'Press Ctrl+D to bookmark it.';
+    }
+    $('save-how').textContent = how;
   }
 
   function render(st) {
@@ -84,11 +113,13 @@
     const visible = !setup.complete || settingsOpen;
     show('setup', visible);
     show('open-settings', setup.complete && !settingsOpen);
+    show('close-settings', setup.complete && settingsOpen);
+    saveBox(setup.complete);
     if (!visible || !view) return;
 
-    const title = $('setup').querySelector('h1');
-    title.textContent = setup.complete ? 'Settings' : 'Set up EOS to Immich';
-    title.nextElementSibling.hidden = setup.complete;
+    $('setup-title').textContent = setup.complete ? 'Settings' : 'Set up';
+    show('setup-intro', !setup.complete);
+    $('choices-title').textContent = setup.complete ? 'What to back up' : 'Choose what to back up';
 
     // 1 Immich
     mark('num-immich', setup.immich);
@@ -114,7 +145,7 @@
       $('camera-done').textContent = 'Camera connected' + (st.camera.ip ? ' (' + st.camera.ip + ')' : '') +
         (objects !== null && !setup.backlog ? '. About ' + objects.toLocaleString() + ' files on the card.' : '.');
     } else {
-      $('camera-wait').textContent = cameraWait(st);
+      $('camera-wait-text').textContent = cameraWait(st);
     }
 
     // 3 Choices
@@ -150,8 +181,14 @@
     message('choices-done', '');
     const form = ev.target;
     const fixed = view.fixed_by_options || [];
+    const include = Array.prototype.filter.call(form.querySelectorAll('input[name=include]'),
+      function (box) { return box.checked; }).map(function (box) { return box.value; });
+    if (!include.length && fixed.indexOf('include') < 0) {
+      message('choices-error', 'Tick at least one of JPEG, RAW or Videos.');
+      return;
+    }
     const payload = {
-      photo_format: form.querySelector('input[name=photo_format]:checked').value,
+      include: include,
       immich_day_albums: form.elements.immich_day_albums.checked,
       delete_after_upload: form.elements.delete_after_upload.checked,
     };
@@ -164,9 +201,9 @@
       await post('/api/settings', payload);
       await loadView();
       message('choices-done', firstTime
-        ? 'Done. From now on, photos are backed up each time the camera joins your Wi-Fi network. ' +
+        ? 'All set. From now on, photos are backed up whenever the camera is on at home. ' +
           'If the camera is still on, the first backup starts now.'
-        : 'Saved. The new settings apply from the next backup.');
+        : 'Saved. The new settings apply from the next photo.');
     } catch (err) {
       message('choices-error', err.message);
     } finally {
@@ -178,6 +215,17 @@
     settingsOpen = true;
     if (last) render(last);
     $('setup').scrollIntoView({behavior: 'smooth'});
+  });
+  $('close-settings').addEventListener('click', function () {
+    settingsOpen = false;
+    editingImmich = false;
+    message('choices-done', '');
+    if (last) render(last);
+    window.scrollTo({top: 0, behavior: 'smooth'});
+  });
+  $('save-dismiss').addEventListener('click', function () {
+    try { localStorage.setItem('eos-save-dismissed', '1'); } catch (e) { /* private mode */ }
+    show('save-page', false);
   });
 
   ['num-immich', 'num-camera', 'num-choices'].forEach(function (id, i) { $(id).dataset.n = String(i + 1); });

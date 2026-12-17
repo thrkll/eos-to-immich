@@ -26,7 +26,10 @@ WEB = Path(__file__).resolve().parent / 'web'
 FILES = {'/': ('index.html', 'text/html; charset=utf-8'),
          '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
          '/setup.js': ('setup.js', 'text/javascript; charset=utf-8'),
-         '/style.css': ('style.css', 'text/css; charset=utf-8')}
+         '/style.css': ('style.css', 'text/css; charset=utf-8'),
+         '/manifest.webmanifest': ('manifest.webmanifest', 'application/manifest+json'),
+         '/icon-180.png': ('icon-180.png', 'image/png'),
+         '/icon-512.png': ('icon-512.png', 'image/png')}
 LOCAL_NAMES = {'127.0.0.1', 'localhost', '[::1]'}
 MAX_BODY = 16 * 1024
 HEADERS = {
@@ -35,6 +38,7 @@ HEADERS = {
     'Referrer-Policy': 'no-referrer',
     'X-Frame-Options': 'DENY',
     'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; "
+                               "img-src 'self'; manifest-src 'self'; "
                                "connect-src 'self'; base-uri 'none'; form-action 'none'; "
                                "frame-ancestors 'none'",
 }
@@ -158,21 +162,46 @@ class Server(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
-def start(status, port, host='127.0.0.1', actions=None, names=()):
+FALLBACK_PORT = 8765
+
+
+def bind(host, port):
+    """Open the listening socket (before dropping root, for port 80). Port 80 that is
+    taken or not allowed falls back to FALLBACK_PORT. Returns the unstarted server."""
+    check_host(host)
+    try:
+        return Server((host, port), BaseHTTPRequestHandler)
+    except OSError:
+        if port != 80:
+            raise
+        return Server((host, FALLBACK_PORT), BaseHTTPRequestHandler)
+
+
+def check_host(host):
+    """127.0.0.1, or one specific IPv4 address of this computer (not 0.0.0.0)."""
+    if host == '127.0.0.1':
+        return
+    try:
+        address = ipaddress.IPv4Address(host)
+    except ValueError:
+        raise ValueError(f'--dashboard-bind needs an IPv4 address of this computer or auto, '
+                         f'not {host!r}') from None
+    if address.is_unspecified or address.is_multicast:
+        raise ValueError('--dashboard-bind needs one specific address (0.0.0.0 would listen everywhere)')
+
+
+def start(status, port, host='127.0.0.1', actions=None, names=(), server=None):
     """Serve in a daemon thread; returns the server (call shutdown() to stop it).
 
     host is 127.0.0.1 or one specific IPv4 address of this computer (not 0.0.0.0).
     names: extra host names the page may be opened under (e.g. eos-to-immich.local).
+    server: one already opened by bind(); host and port are then taken from it.
     """
-    if host != '127.0.0.1':
-        try:
-            address = ipaddress.IPv4Address(host)
-        except ValueError:
-            raise ValueError(f'--dashboard-bind needs an IPv4 address of this computer or auto, '
-                             f'not {host!r}') from None
-        if address.is_unspecified or address.is_multicast:
-            raise ValueError('--dashboard-bind needs one specific address (0.0.0.0 would listen everywhere)')
+    if server is None:
+        check_host(host)
+        server = Server((host, port), BaseHTTPRequestHandler)
+    host = server.server_address[0]
     files = {path: ((WEB / name).read_bytes(), kind) for path, (name, kind) in FILES.items()}
-    server = Server((host, port), make_handler(status, files, actions, extra_hosts=(host, *names)))
+    server.RequestHandlerClass = make_handler(status, files, actions, extra_hosts=(host, *names))
     threading.Thread(target=server.serve_forever, name='dashboard', daemon=True).start()
     return server

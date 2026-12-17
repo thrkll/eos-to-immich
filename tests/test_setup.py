@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import config  # noqa: E402
+import dashboard as dashboard_mod  # noqa: E402
 import eos_sync  # noqa: E402
 import immich  # noqa: E402
 import mdns  # noqa: E402
@@ -86,18 +87,21 @@ class ActionsTests(unittest.TestCase):
             setup_flow.Actions(self.data / 'other', (), self.status).set_immich({'url': 'http://x', 'key': ''})
 
     def test_settings_are_validated_and_saved(self):
-        result = self.actions().save_settings({'photo_format': 'raw', 'delete_after_upload': True,
+        config.save(self.data, {'photo_format': 'raw'})          # older setting, replaced by include
+        result = self.actions().save_settings({'include': ['raw', 'video'], 'delete_after_upload': True,
                                                'backlog': 'skip'})
-        self.assertEqual(result['settings']['photo_format'], 'raw')
+        self.assertEqual(result['settings']['include'], ['raw', 'video'])
         self.assertEqual(config.load(self.data)['backlog'], 'skip')
+        self.assertNotIn('photo_format', config.load(self.data))
         self.assertEqual(self.requests, [1])            # first backlog choice: try a sync now
-        self.actions().save_settings({'photo_format': 'jpeg'})
+        self.actions().save_settings({'include': ['jpeg']})
         self.assertEqual(self.requests, [1])
-        for bad in ({'photo_format': 'png'}, {'output': '/etc'}, {'immich_url': 'http://evil'},
+        for bad in ({'include': []}, {'include': ['png']}, {'include': ['jpeg', 'jpeg']}, {'include': 'jpeg'},
+                    {'photo_format': 'raw'}, {'output': '/etc'}, {'immich_url': 'http://evil'},
                     {'delete_after_upload': 'yes'}):
             with self.assertRaises(ActionError, msg=bad):
                 self.actions().save_settings(bad)
-        self.assertEqual(config.load(self.data)['photo_format'], 'jpeg')
+        self.assertEqual(config.load(self.data)['include'], ['jpeg'])
 
     def test_day_albums_need_album_permissions(self):
         with FakeImmich() as server:
@@ -109,12 +113,12 @@ class ActionsTests(unittest.TestCase):
         self.assertTrue(config.load(self.data)['immich_day_albums'])
 
     def test_command_line_options_cannot_be_changed_from_the_page(self):
-        actions = self.actions(explicit={'immich_url', 'photo_format'})
+        actions = self.actions(explicit={'immich_url', 'include'})
         with self.assertRaisesRegex(ActionError, 'command-line'):
             actions.set_immich({'url': 'http://x', 'key': KEY})
-        with self.assertRaisesRegex(ActionError, 'photo_format'):
-            actions.save_settings({'photo_format': 'raw'})
-        self.assertEqual(actions.view()['fixed_by_options'], ['immich_url', 'photo_format'])
+        with self.assertRaisesRegex(ActionError, 'include'):
+            actions.save_settings({'include': ['raw']})
+        self.assertEqual(actions.view()['fixed_by_options'], ['immich_url', 'include'])
 
 
 class FirstRunTests(CameraTestCase):
@@ -166,6 +170,53 @@ class FirstRunTests(CameraTestCase):
             eos_sync.main()
         self.assertEqual(cm.exception.code, 2)
         self.assertIn('--backlog', err.getvalue())
+
+
+class IncludeTests(CameraTestCase):
+    def test_kinds(self):
+        self.assertEqual(eos_sync.parse_include(' video, JPEG,jpeg '), ['jpeg', 'video'])
+        for bad in ('', 'png', 'jpeg,tiff'):
+            with self.assertRaises(Exception):
+                eos_sync.parse_include(bad)
+        args = self.args(include=['jpeg'])
+        self.assertEqual(eos_sync.included(args), eos_sync.JPEG)
+        self.assertEqual(eos_sync.included(self.args(include=None, photo_format='raw')),
+                         eos_sync.RAW | eos_sync.VIDEO)
+
+    def test_videos_can_be_left_out(self):
+        fake = FakeCamera(sample_objects())
+        self.run_sync(fake, include=['jpeg', 'raw'])
+        self.assertEqual(sorted(p.name for p in self.output.rglob('*.*')), ['IMG_0001.CR2', 'IMG_0001.JPG'])
+
+
+class PortAndUserTests(unittest.TestCase):
+    def test_port_80_falls_back_when_taken(self):
+        with mock.patch.object(dashboard_mod.Server, '__init__',
+                               side_effect=[PermissionError(13, 'denied'), None]) as init:
+            dashboard_mod.bind('127.0.0.1', 80)
+        self.assertEqual([c.args[0][1] for c in init.call_args_list], [80, dashboard_mod.FALLBACK_PORT])
+        with mock.patch.object(dashboard_mod.Server, '__init__', side_effect=OSError(98, 'in use')):
+            with self.assertRaises(OSError):
+                dashboard_mod.bind('127.0.0.1', 9000)            # only 80 falls back
+
+    def test_root_continues_as_the_data_folder_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            owner = os.stat(tmp)
+            with mock.patch.object(eos_sync.os, 'geteuid', return_value=0), \
+                    mock.patch.object(eos_sync.os, 'setgroups') as groups, \
+                    mock.patch.object(eos_sync.os, 'setgid') as gid, \
+                    mock.patch.object(eos_sync.os, 'setuid') as uid, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                eos_sync.drop_privileges(Path(tmp) / 'data' / 'not-yet')
+        groups.assert_called_once_with([])
+        gid.assert_called_once_with(owner.st_gid)
+        uid.assert_called_once_with(owner.st_uid)
+
+    def test_not_root_changes_nothing(self):
+        with mock.patch.object(eos_sync.os, 'geteuid', return_value=1000), \
+                mock.patch.object(eos_sync.os, 'setuid') as uid:
+            eos_sync.drop_privileges('/tmp')
+        uid.assert_not_called()
 
 
 class RequestTests(unittest.TestCase):

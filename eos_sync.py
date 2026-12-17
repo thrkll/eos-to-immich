@@ -33,6 +33,23 @@ RAW = {'.cr2', '.cr3'}
 VIDEO = {'.mp4', '.mov'}
 MEDIA = JPEG | RAW | VIDEO
 PHOTO_FORMATS = {'both': MEDIA, 'jpeg': JPEG | VIDEO, 'raw': RAW | VIDEO}
+KINDS = {'jpeg': JPEG, 'raw': RAW, 'video': VIDEO}
+
+
+def included(args):
+    """File extensions this run downloads: --include if given, else --photo-format."""
+    kinds = getattr(args, 'include', None)
+    if kinds:
+        return set().union(*(KINDS[k] for k in kinds))
+    return PHOTO_FORMATS[args.photo_format]
+
+
+def parse_include(text):
+    kinds = [k.strip().lower() for k in text.split(',') if k.strip()]
+    bad = [k for k in kinds if k not in KINDS]
+    if bad or not kinds:
+        raise argparse.ArgumentTypeError('use a comma-separated list of jpeg, raw, video')
+    return sorted(set(kinds))
 IDENTITY_FILE = 'identity.json'
 DISCOVER_TIMEOUT = 180   # seconds a one-shot run waits for the camera to announce itself
 STATE_FILE = 'state.sqlite3'
@@ -373,7 +390,7 @@ def wanted(name, size, args):
     if not name or not size:
         return False
     suffix = Path(name).suffix.lower()
-    if suffix not in MEDIA or suffix not in PHOTO_FORMATS[args.photo_format]:
+    if suffix not in MEDIA or suffix not in included(args):
         return False
     if '/' in name or '\\' in name or name in ('.', '..'):
         raise ValueError('Unsafe camera filename')
@@ -520,7 +537,7 @@ def sync(args):
                                 action = 'ignore'
                             elif baseline and not args.file:
                                 action = 'mark'
-                            elif Path(name).suffix.lower() not in PHOTO_FORMATS[args.photo_format] \
+                            elif Path(name).suffix.lower() not in included(args) \
                                     and not args.file:
                                 action = None
                             else:
@@ -667,6 +684,9 @@ def _main():
     parser.add_argument('--photo-format', choices=sorted(PHOTO_FORMATS), default='both',
                         help='Which photos to download: JPEG, RAW (CR2/CR3) or both (default); '
                              'videos are always included')
+    parser.add_argument('--include', type=parse_include, metavar='KINDS',
+                        help='What to download, comma-separated: jpeg, raw, video (default: all three). '
+                             'Overrides --photo-format')
     parser.add_argument('--min-free-gb', type=float, default=2.0,
                         help='Stop downloading before free space under --output drops below this (default: 2)')
     parser.add_argument('--backlog', choices=('skip', 'download'),
@@ -731,6 +751,18 @@ def _main():
         parser.error('--dashboard-bind needs --dashboard-port')
     if args.dashboard_port is not None and not 0 < args.dashboard_port < 65536:
         parser.error('--dashboard-port must be between 1 and 65535')
+    if args.watch and args.dashboard_port:
+        # Open the page's port first: port 80 needs root, which is given up right after.
+        bind = args.dashboard_bind
+        try:
+            if bind == 'auto':
+                bind = dashboard.lan_address(_camera_hint(args))
+            args.web_server = dashboard.bind(bind, args.dashboard_port)
+        except (OSError, ValueError) as exc:
+            print(f'FAILED: cannot serve the page on {bind}:{args.dashboard_port}: {exc}',
+                  file=sys.stderr, flush=True)
+            parser.exit(1)
+    drop_privileges(args.data_dir)
     lock = watch.InstanceLock(args.data_dir)
     try:
         lock.__enter__()
@@ -786,6 +818,35 @@ def refresh_status(args):
                            'as_of': time.time()})
     if getattr(args, 'watch', False):
         st.replace('setup', setup_state(args))
+
+
+def _camera_hint(args):
+    """An address on the camera's network, to find this computer's LAN address."""
+    if args.ip:
+        return args.ip
+    try:
+        return watch.CameraAddress.load(args.data_dir).ip or '192.0.2.1'
+    except ValueError:
+        return '192.0.2.1'
+
+
+def drop_privileges(data_dir):
+    """Started as root (the container, for port 80): continue as the owner of DATA_DIR,
+    so every file written belongs to the user who made the folder."""
+    if os.name != 'posix' or os.geteuid() != 0:
+        return
+    path = Path(data_dir).resolve()
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    owner = path.stat()
+    if owner.st_uid == 0:
+        print(f'Note: running as root, because {path} belongs to root. Create the data and download '
+              'folders as your own user to have the files owned by you.', flush=True)
+        return
+    os.setgroups([])
+    os.setgid(owner.st_gid)
+    os.setuid(owner.st_uid)
+    print(f'Running as user {owner.st_uid}:{owner.st_gid}, the owner of {path}', flush=True)
 
 
 def reload_settings(args):
@@ -979,31 +1040,24 @@ def run_watch(args):
 
     server = responder = None
     watcher_box = []
-    if getattr(args, 'dashboard_port', None):
-        bind = getattr(args, 'dashboard_bind', '127.0.0.1')
+    if getattr(args, 'web_server', None) is not None:
+        bind, port = args.web_server.server_address[:2]
         names = ()
-        try:
-            if bind == 'auto':
-                bind = dashboard.lan_address(args.ip or '192.0.2.1')
-            if not dashboard.is_loopback(bind):
-                names = (mdns.NAME, socket.gethostname().lower(), socket.gethostname().lower() + '.local')
-            actions = setup_flow.Actions(args.data_dir, args.explicit, st,
-                                         request_sync=lambda: watcher_box and watcher_box[0].request())
-            server = dashboard.start(st, args.dashboard_port, bind, actions, names)
-        except (OSError, ValueError) as exc:
-            print(f'FAILED: cannot serve the page on {bind}:{args.dashboard_port}: {exc}',
-                  file=sys.stderr, flush=True)
-            sys.exit(1)
-        port = server.server_address[1]
+        if not dashboard.is_loopback(bind):
+            names = (mdns.NAME, socket.gethostname().lower(), socket.gethostname().lower() + '.local')
+        actions = setup_flow.Actions(args.data_dir, args.explicit, st,
+                                     request_sync=lambda: watcher_box and watcher_box[0].request())
+        server = dashboard.start(st, port, actions=actions, names=names, server=args.web_server)
+        suffix = '' if port == 80 else f':{port}'
         if names:
             try:
                 responder = mdns.Responder(bind).start()
             except OSError as exc:
                 log(f'Could not announce {mdns.NAME} ({exc}); use the address instead')
-            log(f'Open http://{mdns.NAME}:{port} or http://{bind}:{port} on a phone or computer on this '
-                'network. No password: anyone on the network can open it and change the settings.')
+            log(f'Open http://{mdns.NAME}{suffix} or http://{bind}{suffix} on a phone or computer on '
+                'this network. No password: anyone on the network can open it and change the settings.')
         else:
-            log(f'Status page: http://{bind}:{port}/')
+            log(f'Status page: http://{bind}{suffix}/')
     try:
         try:
             camera = watch.CameraAddress.load(args.data_dir, args.ip, log=log)
