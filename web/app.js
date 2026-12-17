@@ -89,6 +89,11 @@ function overview(st) {
   const pending = local ? local.upload_pending : 0;
   const sto = st.storage;
   const done = im.enabled ? 'backed up' : 'saved on the server';
+  const setup = st.setup;
+  if (setup && !setup.complete && !tr && cam.state !== 'connecting' && cam.state !== 'scanning') {
+    const steps = [setup.immich, setup.paired, !!setup.backlog].filter(Boolean).length;
+    return {tone: 'idle', title: 'Finish setting up', line: steps + ' of 3 steps done'};
+  }
   if (tr) {
     const copied = st.session.downloaded;
     return {tone: 'busy', title: 'Copying photos from the camera…',
@@ -239,13 +244,14 @@ function render(st) {
   set('storage-free', size(sto.free) + low);
   set('started', ago(st.started, now));
   activity(document.getElementById('events'), st.events, now, 'Nothing yet.');
+  if (window.eosSetup) window.eosSetup(st);
 }
 
 async function poll() {
   const conn = document.getElementById('conn');
   try {
     const res = await fetch('/status.json', {cache: 'no-store'});
-    if (!res.ok) throw new Error(res.status === 401 ? 'open the link with the access key again' : 'HTTP ' + res.status);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
     render(await res.json());
     conn.hidden = true;
   } catch (err) {

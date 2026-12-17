@@ -31,6 +31,8 @@ def _initial():
         'immich': {'enabled': False, 'state': 'unknown', 'last_pass': None, 'last_success': None,
                    'last_error': None},
         'storage': {'free': None, 'min_free': None, 'as_of': None},
+        # Watch mode: what setup still needs (immich, paired, backlog, complete).
+        'setup': None,
     }
 
 

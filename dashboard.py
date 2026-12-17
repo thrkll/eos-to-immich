@@ -1,31 +1,34 @@
-"""Read-only status page, served from a thread of the watch-mode process.
+"""Status and setup page, served from a thread of the watch-mode process.
 
-Requests only read the in-memory status snapshot: they never contact the camera,
-the catalog or Immich, and there are no control actions. It binds to loopback by
-default. Binding to a LAN address is explicit (--dashboard-bind) and then needs an
-access key: the printed link carries it once (?key=), after which the browser keeps
-it in a cookie. The Host header is checked as well, so a web page on another site
-cannot read the status through DNS rebinding.
+GET requests only read the in-memory status snapshot and the saved settings: they
+never contact the camera, the catalog or Immich. Changes (setup and settings) are
+JSON POSTs handled by an `actions` object supplied by eos_sync.
+
+Access: it binds to loopback by default. A LAN address is explicit
+(--dashboard-bind ADDR or auto). There is no password, by the maintainer's
+decision (2026-12-17): anyone on the local network can open the page and change
+the settings, and the page says so. Two checks stay, because they protect against
+web sites rather than people on the network: the Host header must name this
+server (so a site cannot reach it through DNS rebinding), and every change must
+come from this page itself (same Origin, JSON body), so a site open in the
+user's browser cannot change settings behind their back. The Immich API key is
+write-only: no response ever contains it.
 """
-import hmac
 import ipaddress
 import json
-import os
-import secrets
+import socket
 import sys
 import threading
-from http.cookies import SimpleCookie
-from urllib.parse import parse_qs
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 WEB = Path(__file__).resolve().parent / 'web'
 FILES = {'/': ('index.html', 'text/html; charset=utf-8'),
          '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
+         '/setup.js': ('setup.js', 'text/javascript; charset=utf-8'),
          '/style.css': ('style.css', 'text/css; charset=utf-8')}
 LOCAL_NAMES = {'127.0.0.1', 'localhost', '[::1]'}
-COOKIE = 'eos_sync_key'
-KEY_FILE = 'dashboard-key'
+MAX_BODY = 16 * 1024
 HEADERS = {
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
@@ -45,24 +48,6 @@ def _host_name(header):
     return header.split(':', 1)[0]
 
 
-def load_key(data_dir):
-    """Access key for LAN use, created once in DATA_DIR/dashboard-key (mode 600)."""
-    path = os.path.join(str(data_dir), KEY_FILE)
-    try:
-        with open(path) as f:
-            key = f.read().strip()
-        if key:
-            return key
-    except FileNotFoundError:
-        pass
-    os.makedirs(str(data_dir), exist_ok=True)
-    key = secrets.token_urlsafe(24)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, 'w') as f:
-        f.write(key + '\n')
-    return key
-
-
 def is_loopback(host):
     try:
         return ipaddress.ip_address(host).is_loopback
@@ -70,15 +55,33 @@ def is_loopback(host):
         return False
 
 
-def make_handler(status, files, key=None, extra_hosts=()):
-    allowed_hosts = LOCAL_NAMES | set(extra_hosts)
+def lan_address(towards='192.0.2.1'):
+    """This computer's IPv4 address on the route towards `towards` (no packet is sent)."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect((towards, 9))
+        return probe.getsockname()[0]
+    finally:
+        probe.close()
+
+
+class ActionError(Exception):
+    """A change the user asked for could not be made; the message is shown on the page."""
+
+    def __init__(self, message, code=400):
+        super().__init__(message)
+        self.code = code
+
+
+def make_handler(status, files, actions=None, extra_hosts=()):
+    allowed_hosts = LOCAL_NAMES | {h.lower() for h in extra_hosts}
 
     class Handler(BaseHTTPRequestHandler):
         server_version = 'eos-sync'
         sys_version = ''
 
         def log_message(self, *args):
-            pass                    # requests are not worth a log line every few seconds
+            pass                    # requests are not worth a log line every second
 
         def _send(self, code, body, content_type, extra=()):
             self.send_response(code)
@@ -92,36 +95,56 @@ def make_handler(status, files, key=None, extra_hosts=()):
             if self.command != 'HEAD':
                 self.wfile.write(body)
 
-        def _key_ok(self, value):
-            return bool(value) and hmac.compare_digest(value.encode(), key.encode())
+        def _json(self, code, value):
+            return self._send(code, json.dumps(value, separators=(',', ':')).encode(), 'application/json')
+
+        def _host_ok(self):
+            return _host_name(self.headers.get('Host')) in allowed_hosts
 
         def do_GET(self):
-            if _host_name(self.headers.get('Host')) not in allowed_hosts:
+            if not self._host_ok():
                 return self._send(403, b'Forbidden\n', 'text/plain; charset=utf-8')
-            path, _, query = self.path.partition('?')
-            if key is not None:
-                given = parse_qs(query).get('key', [''])[0]
-                if given and self._key_ok(given):
-                    # Move the key from the URL into a cookie, then show the clean URL.
-                    cookie = f'{COOKIE}={key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000'
-                    return self._send(303, b'', 'text/plain; charset=utf-8',
-                                      [('Location', path or '/'), ('Set-Cookie', cookie)])
-                jar = SimpleCookie()
-                try:
-                    jar.load(self.headers.get('Cookie', ''))
-                except Exception:
-                    jar = SimpleCookie()
-                if not (COOKIE in jar and self._key_ok(jar[COOKIE].value)):
-                    return self._send(401, b'Open the link that eos_sync printed at startup '
-                                           b'(it contains the access key).\n', 'text/plain; charset=utf-8')
+            path = self.path.partition('?')[0]
             if path == '/status.json':
-                body = json.dumps(status.snapshot(), separators=(',', ':')).encode()
-                return self._send(200, body, 'application/json')
+                return self._json(200, status.snapshot())
+            if path == '/settings.json' and actions is not None:
+                return self._json(200, actions.view())
             if path in files:
                 return self._send(200, *files[path])
             return self._send(404, b'Not found\n', 'text/plain; charset=utf-8')
 
         do_HEAD = do_GET
+
+        def do_POST(self):
+            if not self._host_ok():
+                return self._json(403, {'error': 'Forbidden.'})
+            # Only this page may change things: same origin, JSON (a cross-site form
+            # cannot send either; a cross-site script cannot read or set them).
+            origin = (self.headers.get('Origin') or '').lower()
+            if origin != f'http://{(self.headers.get("Host") or "").lower()}':
+                return self._json(403, {'error': 'Changes are only accepted from this page.'})
+            if not (self.headers.get('Content-Type') or '').lower().startswith('application/json'):
+                return self._json(415, {'error': 'Expected JSON.'})
+            try:
+                length = int(self.headers.get('Content-Length') or 0)
+            except ValueError:
+                length = -1
+            if not 0 <= length <= MAX_BODY:
+                return self._json(413, {'error': 'Request too large.'})
+            try:
+                payload = json.loads(self.rfile.read(length) or b'{}')
+            except ValueError:
+                return self._json(400, {'error': 'Invalid JSON.'})
+            if not isinstance(payload, dict):
+                return self._json(400, {'error': 'Expected a JSON object.'})
+            handler = {'/api/immich': 'set_immich', '/api/settings': 'save_settings'}.get(
+                self.path.partition('?')[0])
+            if actions is None or handler is None:
+                return self._json(404, {'error': 'Not found.'})
+            try:
+                return self._json(200, getattr(actions, handler)(payload))
+            except ActionError as exc:
+                return self._json(exc.code, {'error': str(exc)})
 
     return Handler
 
@@ -135,21 +158,21 @@ class Server(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
-def start(status, port, host='127.0.0.1', key=None):
+def start(status, port, host='127.0.0.1', actions=None, names=()):
     """Serve in a daemon thread; returns the server (call shutdown() to stop it).
 
-    Anything but 127.0.0.1 must be a specific IPv4 address (not 0.0.0.0) and needs a key.
+    host is 127.0.0.1 or one specific IPv4 address of this computer (not 0.0.0.0).
+    names: extra host names the page may be opened under (e.g. eos-to-immich.local).
     """
     if host != '127.0.0.1':
         try:
             address = ipaddress.IPv4Address(host)
         except ValueError:
-            raise ValueError(f'--dashboard-bind needs an IPv4 address of this computer, not {host!r}') from None
+            raise ValueError(f'--dashboard-bind needs an IPv4 address of this computer or auto, '
+                             f'not {host!r}') from None
         if address.is_unspecified or address.is_multicast:
             raise ValueError('--dashboard-bind needs one specific address (0.0.0.0 would listen everywhere)')
-        if not address.is_loopback and not key:
-            raise ValueError('A LAN-reachable status page needs an access key')
     files = {path: ((WEB / name).read_bytes(), kind) for path, (name, kind) in FILES.items()}
-    server = Server((host, port), make_handler(status, files, key, extra_hosts=(host,)))
+    server = Server((host, port), make_handler(status, files, actions, extra_hosts=(host, *names)))
     threading.Thread(target=server.serve_forever, name='dashboard', daemon=True).start()
     return server

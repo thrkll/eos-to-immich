@@ -19,6 +19,8 @@ from pathlib import Path
 
 import config
 import dashboard
+import mdns
+import setup_flow
 import immich
 import status as status_mod
 import watch
@@ -578,12 +580,12 @@ def _main():
                         help='Keep running: sync each time the camera announces itself on the LAN '
                              '(SSDP, listen only; nothing is sent until it does), then upload')
     parser.add_argument('--dashboard-port', type=int,
-                        help='With --watch: serve a read-only status page at http://127.0.0.1:PORT/ '
+                        help='With --watch: serve the status and setup page at http://127.0.0.1:PORT/ '
                              '(this computer only; it never contacts the camera)')
     parser.add_argument('--dashboard-bind', default='127.0.0.1', metavar='ADDR',
-                        help='Serve the status page on this address of this computer instead, e.g. its '
-                             'LAN address. Not 127.0.0.1 means anyone who can reach it and has the '
-                             'access key (DATA_DIR/dashboard-key, in the printed link) can view it')
+                        help='Serve the page on this address of this computer instead, or "auto" for its '
+                             'LAN address (also announced as eos-to-immich.local). Anyone on the local '
+                             'network can then open the page and change the settings: no password')
     immich_group = parser.add_argument_group('Immich upload')
     immich_group.add_argument('--immich-url', help='Immich base URL, e.g. https://photos.example.com; '
                                                    'enables uploading staged originals after the camera session')
@@ -614,6 +616,7 @@ def _main():
         saved['min_free_gb'] = float(saved['min_free_gb'])
     parser.set_defaults(**saved)
     args = parser.parse_args()
+    args.explicit = config.explicit_options(parser)
     if args.limit < 0:
         parser.error('--limit must be nonnegative')
     if args.min_free_gb < 0:
@@ -643,7 +646,7 @@ def _main():
             needed = backlog_choice_needed(catalog, args)
         finally:
             catalog.close()
-        if needed:
+        if needed and not (args.watch and args.dashboard_port):   # the setup page asks instead
             lock.__exit__()
             parser.error(BACKLOG_HELP)
     try:
@@ -684,14 +687,58 @@ def refresh_status(args):
         free = None
     st.replace('storage', {'free': free, 'min_free': int(args.min_free_gb * 1024 ** 3),
                            'as_of': time.time()})
+    if getattr(args, 'watch', False):
+        st.replace('setup', setup_state(args))
+
+
+def reload_settings(args):
+    """Watch mode: pick up settings saved from the page since the last pass."""
+    explicit = getattr(args, 'explicit', None)
+    if explicit is None:
+        return
+    try:
+        config.apply(args, config.load(args.data_dir), explicit)
+    except ValueError as exc:
+        print(f'FAILED: {exc}; keeping the previous settings', file=sys.stderr, flush=True)
+
+
+def count_pass(args):
+    """First session before the backlog decision: pairs (approve on the camera) and counts the card.
+
+    Only GetStorageIDs and GetObjectHandles: nothing is inspected or downloaded.
+    """
+    st = _status(args)
+    camera = Camera(args.ip, args.guid, args.name)
+    st.update('camera', state='connecting', last_session=time.time())
+    ok = False
+    try:
+        camera.connect()
+        objects = sum(len(uints(camera.op(0x1007, storage, 0, 0))) for storage in uints(camera.op(0x1004)))
+        ok = True
+    finally:
+        camera.close(graceful=ok)
+        print('SESSION CLOSED', flush=True)
+    st.update('card', objects=objects, media=None, complete=True, as_of=time.time())
+    st.event(f'Camera connected: {objects:,} files and folders on the card. Choose on the setup '
+             'page what to do with them.', summary=True)
 
 
 def camera_pass(args):
     """One camera session. Returns True on success; failures are reported, not raised."""
     st = _status(args)
+    reload_settings(args)
     try:
         args.guid, args.name = load_identity(args.data_dir, args.guid, args.name)
-        sync(args)
+        catalog = Catalog(Path(args.data_dir) / STATE_FILE)
+        try:
+            first = not args.list and backlog_choice_needed(catalog, args)
+        finally:
+            catalog.close()
+        if first and args.watch and getattr(args, 'dashboard_port', None):
+            count_pass(args)
+        else:
+            sync(args)
+        _mark_paired(args)
         st.update('camera', state='idle', last_success=time.time(), last_error=None)
         return True
     except (OSError, ValueError, RuntimeError, struct.error, sqlite3.Error) as exc:
@@ -757,6 +804,31 @@ def oneshot_camera_pass(args):
     return camera_pass(args)
 
 
+def _mark_paired(args):
+    catalog = Catalog(Path(args.data_dir) / STATE_FILE)
+    try:
+        if catalog.get_meta('paired') is None:
+            catalog.set_meta('paired', str(time.time()))
+    finally:
+        catalog.close()
+
+
+def setup_state(args):
+    """What the setup page still needs: Immich, a paired camera, the backlog decision."""
+    try:
+        catalog = Catalog(Path(args.data_dir) / STATE_FILE)
+        try:
+            paired = catalog.get_meta('paired') is not None or catalog.get_meta('baseline') is not None
+            decided = catalog.get_meta('baseline') or getattr(args, 'backlog', None)
+        finally:
+            catalog.close()
+    except (OSError, sqlite3.Error):
+        paired, decided = False, None
+    immich_ready = bool(args.immich_url) and Path(args.immich_key_file).exists()
+    return {'immich': immich_ready, 'paired': paired, 'backlog': decided,
+            'complete': immich_ready and paired and bool(decided)}
+
+
 def _backed_up(args):
     local = _status(args).snapshot()['local'] or {}
     return local.get('uploaded', 0) + local.get('duplicate', 0)
@@ -765,6 +837,10 @@ def _backed_up(args):
 def upload_pass(args):
     """One Immich pass. Returns True when every file was uploaded or already present."""
     st = _status(args)
+    reload_settings(args)
+    st.update('immich', enabled=bool(args.immich_url))
+    if not args.immich_url:
+        return True
     refresh_status(args)
     before = _backed_up(args)
     st.update('immich', state='uploading')
@@ -805,23 +881,33 @@ def run_watch(args):
         print(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {msg}', flush=True)
         st.event(msg)
 
-    server = None
+    server = responder = None
+    watcher_box = []
     if getattr(args, 'dashboard_port', None):
         bind = getattr(args, 'dashboard_bind', '127.0.0.1')
+        names = ()
         try:
-            key = None if dashboard.is_loopback(bind) else dashboard.load_key(args.data_dir)
-            server = dashboard.start(st, args.dashboard_port, bind, key)
+            if bind == 'auto':
+                bind = dashboard.lan_address(args.ip or '192.0.2.1')
+            if not dashboard.is_loopback(bind):
+                names = (mdns.NAME, socket.gethostname().lower(), socket.gethostname().lower() + '.local')
+            actions = setup_flow.Actions(args.data_dir, args.explicit, st,
+                                         request_sync=lambda: watcher_box and watcher_box[0].request())
+            server = dashboard.start(st, args.dashboard_port, bind, actions, names)
         except (OSError, ValueError) as exc:
-            print(f'FAILED: cannot serve the status page on {bind}:{args.dashboard_port}: {exc}',
+            print(f'FAILED: cannot serve the page on {bind}:{args.dashboard_port}: {exc}',
                   file=sys.stderr, flush=True)
             sys.exit(1)
-        url = f'http://{bind}:{server.server_address[1]}/'
-        if key:
-            # Printed to the console only, not to the activity list on the page.
-            print(f'Status page (LAN, read-only): {url}?key={key}', flush=True)
-            log(f'Status page: {url} (access key in DATA_DIR/{dashboard.KEY_FILE})')
+        port = server.server_address[1]
+        if names:
+            try:
+                responder = mdns.Responder(bind).start()
+            except OSError as exc:
+                log(f'Could not announce {mdns.NAME} ({exc}); use the address instead')
+            log(f'Open http://{mdns.NAME}:{port} or http://{bind}:{port} on a phone or computer on this '
+                'network. No password: anyone on the network can open it and change the settings.')
         else:
-            log(f'Status page: {url}')
+            log(f'Status page: http://{bind}:{port}/')
     try:
         try:
             camera = watch.CameraAddress.load(args.data_dir, args.ip, log=log)
@@ -837,12 +923,15 @@ def run_watch(args):
 
         sock = watch.open_listener()
         try:
-            upload = (lambda: upload_pass(args)) if args.immich_url else (lambda: None)
-            watch.Watcher(camera, sync_camera, upload, watch.receiver(sock),
-                          log=log, status=st).run()
+            watcher = watch.Watcher(camera, sync_camera, lambda: upload_pass(args), watch.receiver(sock),
+                                    log=log, status=st)
+            watcher_box.append(watcher)
+            watcher.run()
         finally:
             sock.close()
     finally:
+        if responder is not None:
+            responder.stop()
         if server is not None:
             server.shutdown()
             server.server_close()

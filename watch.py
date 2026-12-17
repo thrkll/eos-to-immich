@@ -28,6 +28,7 @@ import os
 import select
 import socket
 import struct
+import threading
 import time
 
 SSDP_GROUP, SSDP_PORT = '239.255.255.250', 1900
@@ -233,6 +234,11 @@ class Watcher:
         self.armed = True           # a byebye was seen since the last alive: the next alive is a new wake
         self.ready_at = 0.0         # no session before this monotonic time
         self.wakes = 0
+        self.requested = threading.Event()   # set from the web page's thread: sync soon
+
+    def request(self):
+        """Ask for a pass at the next opportunity (after settings change on the page)."""
+        self.requested.set()
 
     def _wait_until(self, deadline):
         remaining = deadline - self.clock()
@@ -330,4 +336,11 @@ class Watcher:
             # The camera may already be awake; its next announcement could be minutes away.
             self.handle_wake(1)
         while True:
-            self.poll()
+            self.poll(timeout=1.0)
+            if self.requested.is_set():
+                self.requested.clear()
+                if self.camera.ip is None:
+                    self.upload()
+                else:
+                    self.log('Settings changed; trying the camera now in case it is still awake')
+                    self.handle_wake(1)

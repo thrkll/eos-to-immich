@@ -1,4 +1,4 @@
-"""Simulated tests for the read-only status page (dashboard.py). Not hardware results."""
+"""Simulated tests for the status and setup page (dashboard.py). Not hardware results."""
 import contextlib
 import http.client
 import io
@@ -54,7 +54,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.server.server_address[0], '127.0.0.1')
 
     def test_refuses_other_bind_addresses(self):
-        for host in ('0.0.0.0', '192.0.2.5', ''):
+        for host in ('0.0.0.0', 'myhost', ''):
             with self.assertRaises(ValueError):
                 dashboard.start(self.status, 0, host=host)
 
@@ -93,7 +93,7 @@ class ServerTests(unittest.TestCase):
     def test_unknown_path_and_methods(self):
         self.assertEqual(self.request('/../eos_sync.py')[0], 404)
         self.assertEqual(self.request('/web/app.js')[0], 404)
-        self.assertEqual(self.request('/status.json', method='POST')[0], 501)
+        self.assertEqual(self.request('/status.json', method='POST')[0], 403)   # no Origin
         self.assertEqual(self.request('/status.json', method='DELETE')[0], 501)
         code, _, body = self.request('/status.json', method='HEAD')
         self.assertEqual((code, body), (200, b''))
@@ -117,73 +117,102 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(OnlySnapshot.calls, 1)
 
 
-class KeyTests(unittest.TestCase):
-    """Bound to 127.0.0.2 with a key, standing in for a LAN address."""
-    KEY = 'placeholder-access-key'
+class FakeActions:
+    def __init__(self):
+        self.calls = []
+
+    def view(self):
+        return {'settings': {'photo_format': 'both'}, 'immich_key_saved': True}
+
+    def set_immich(self, payload):
+        self.calls.append(('immich', payload))
+        if payload.get('key') == 'bad':
+            raise dashboard.ActionError('Immich did not accept this API key.')
+        return {'ok': True}
+
+    def save_settings(self, payload):
+        self.calls.append(('settings', payload))
+        return {'ok': True}
+
+
+class LanTests(unittest.TestCase):
+    """Bound to 127.0.0.2 with a page name, standing in for a LAN address. No password."""
 
     def setUp(self):
         self.status = status.Status()
+        self.actions = FakeActions()
         try:
-            self.server = dashboard.start(self.status, 0, '127.0.0.2', self.KEY)
+            self.server = dashboard.start(self.status, 0, '127.0.0.2', self.actions, names=('eos-to-immich.local',))
         except OSError as exc:
             self.skipTest(f'127.0.0.2 not usable here: {exc}')
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.port = self.server.server_address[1]
+        self.host = f'127.0.0.2:{self.port}'
 
-    def request(self, path, cookie=None, host=None):
+    def request(self, path, method='GET', host=None, body=None, headers=None):
         conn = http.client.HTTPConnection('127.0.0.2', self.port, timeout=5)
         try:
-            headers = {'Host': host or f'127.0.0.2:{self.port}'}
-            if cookie:
-                headers['Cookie'] = cookie
-            conn.request('GET', path, headers=headers)
+            all_headers = {'Host': host or self.host, **(headers or {})}
+            conn.request(method, path, body=body, headers=all_headers)
             res = conn.getresponse()
             return res.status, dict(res.getheaders()), res.read()
         finally:
             conn.close()
 
-    def test_without_key_nothing_is_served(self):
-        for path in ('/', '/status.json', '/app.js'):
-            code, _, body = self.request(path)
-            self.assertEqual(code, 401, path)
-            self.assertNotIn(b'camera', body)
-        self.assertEqual(self.request('/status.json?key=wrong')[0], 401)
-        self.assertEqual(self.request('/status.json', cookie=f'{dashboard.COOKIE}=wrong')[0], 401)
-        self.assertEqual(self.request('/status.json', cookie='garbage;;==')[0], 401)
+    def post(self, path, payload, origin='same', content_type='application/json', host=None):
+        headers = {'Content-Type': content_type}
+        if origin == 'same':
+            headers['Origin'] = f'http://{host or self.host}'
+        elif origin:
+            headers['Origin'] = origin
+        body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        code, _, raw = self.request(path, 'POST', host, body, headers)
+        return code, json.loads(raw) if raw else None
 
-    def test_key_link_sets_cookie_and_redirects_to_clean_url(self):
-        code, headers, _ = self.request(f'/?key={self.KEY}')
-        self.assertEqual(code, 303)
-        self.assertEqual(headers['Location'], '/')
-        cookie = headers['Set-Cookie']
-        self.assertIn('HttpOnly', cookie)
-        self.assertIn('SameSite=Strict', cookie)
-        value = cookie.split(';', 1)[0]
-        self.assertEqual(self.request('/', cookie=value)[0], 200)
-        code, _, body = self.request('/status.json', cookie=value)
-        self.assertEqual(code, 200)
-        self.assertNotIn(self.KEY.encode(), body)
+    def test_page_is_open_on_the_lan_address_and_name(self):
+        for host in (self.host, f'eos-to-immich.local:{self.port}', 'EOS-to-Immich.local'):
+            self.assertEqual(self.request('/status.json', host=host)[0], 200, host)
+        code, _, body = self.request('/settings.json')
+        self.assertEqual((code, json.loads(body)['settings']), (200, {'photo_format': 'both'}))
 
-    def test_host_must_be_the_bound_address(self):
-        cookie = f'{dashboard.COOKIE}={self.KEY}'
-        self.assertEqual(self.request('/status.json', cookie=cookie, host='evil.example')[0], 403)
-        self.assertEqual(self.request('/status.json', cookie=cookie, host='192.0.2.77')[0], 403)
+    def test_host_must_name_this_server(self):
+        for host in ('evil.example', '192.0.2.77', f'eos-to-immich.local.evil.example:{self.port}'):
+            self.assertEqual(self.request('/status.json', host=host)[0], 403, host)
+            self.assertEqual(self.post('/api/settings', {}, host=host)[0], 403, host)
+        self.assertEqual(self.actions.calls, [])
 
-    def test_lan_bind_rules(self):
+    def test_changes_only_from_this_page(self):
+        cases = [(None, 'application/json', 403), ('http://evil.example', 'application/json', 403),
+                 (f'https://{self.host}', 'application/json', 403), ('null', 'application/json', 403),
+                 ('same', 'text/plain', 415), ('same', 'application/x-www-form-urlencoded', 415)]
+        for origin, kind, expected in cases:
+            code, body = self.post('/api/settings', {'photo_format': 'raw'}, origin, kind)
+            self.assertEqual(code, expected, (origin, kind))
+            self.assertIn('error', body)
+        self.assertEqual(self.actions.calls, [])
+
+    def test_bad_bodies(self):
+        self.assertEqual(self.post('/api/settings', b'{not json')[0], 400)
+        self.assertEqual(self.post('/api/settings', [1, 2])[0], 400)
+        self.assertEqual(self.post('/api/settings', b'x' * (dashboard.MAX_BODY + 1))[0], 413)
+        self.assertEqual(self.post('/api/reboot', {})[0], 404)
+        self.assertEqual(self.actions.calls, [])
+
+    def test_actions_run_and_errors_are_shown(self):
+        self.assertEqual(self.post('/api/settings', {'photo_format': 'raw'}), (200, {'ok': True}))
+        code, body = self.post('/api/immich', {'url': 'http://x', 'key': 'bad'})
+        self.assertEqual((code, body), (400, {'error': 'Immich did not accept this API key.'}))
+        self.assertEqual([c[0] for c in self.actions.calls], ['settings', 'immich'])
+
+    def test_bind_rules(self):
         for host in ('0.0.0.0', 'myhost', '::', '239.255.255.250'):
             with self.assertRaises(ValueError, msg=host):
-                dashboard.start(self.status, 0, host, self.KEY)
-        with self.assertRaises(ValueError):
-            dashboard.start(self.status, 0, '192.0.2.5')          # no key
+                dashboard.start(self.status, 0, host)
 
-    def test_key_file_is_private_and_stable(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            key = dashboard.load_key(tmp)
-            self.assertGreaterEqual(len(key), 24)
-            self.assertEqual(dashboard.load_key(tmp), key)
-            mode = os.stat(os.path.join(tmp, dashboard.KEY_FILE)).st_mode & 0o777
-            self.assertEqual(mode, 0o600)
+    def test_lan_address_is_an_ipv4_address(self):
+        import ipaddress
+        ipaddress.IPv4Address(dashboard.lan_address('127.0.0.1'))
 
 
 class CliTests(unittest.TestCase):
@@ -261,7 +290,7 @@ class ProcessTests(unittest.TestCase):
                  '--dashboard-port', str(busy.getsockname()[1])],
                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 1)
-        self.assertIn('cannot serve the status page', result.stderr)
+        self.assertIn('cannot serve the page', result.stderr)
         self.assertNotIn('Traceback', result.stderr)
 
 

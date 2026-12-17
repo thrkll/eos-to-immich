@@ -77,3 +77,35 @@ footer { font-size: .85rem; margin-top: 1.5rem; }
   dl { grid-template-columns: 1fr; gap: 0; }
   dd { margin-bottom: .4rem; }
 }
+
+.setup { margin-bottom: 1rem; }
+.setup > h1 + p { margin-bottom: 1rem; }
+.step { border-top: 1px solid var(--line); padding: 1rem 0 .5rem; }
+.step h2 { display: flex; align-items: center; gap: .6rem; font-size: 1.1rem; }
+.num { display: inline-grid; place-items: center; width: 1.7rem; height: 1.7rem; border-radius: 50%;
+       background: var(--line); font-size: .95rem; flex: none; }
+.num-done { background: var(--ok); color: var(--card); }
+.step ol, .step ul { padding-left: 1.3rem; margin: .25rem 0 .75rem; }
+.step li { margin-bottom: .3rem; }
+label { display: block; font-weight: 600; margin: .75rem 0 .25rem; }
+input[type=text], input[type=password] {
+  width: 100%; font: inherit; padding: .6rem .7rem; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text);
+}
+input:disabled + span { color: var(--muted); }
+fieldset { border: 0; padding: 0; margin: 0 0 1rem; }
+legend { font-weight: 600; padding: 0; margin-bottom: .25rem; }
+label.choice { display: flex; gap: .6rem; align-items: flex-start; font-weight: normal; margin: .45rem 0; cursor: pointer; }
+label.choice input { margin-top: .3rem; flex: none; width: 1.1rem; height: 1.1rem; accent-color: var(--accent); }
+button { font: inherit; font-weight: 600; padding: .6rem 1.2rem; border-radius: 8px; border: 0;
+         background: var(--accent); color: #fff; cursor: pointer; margin-top: .75rem; }
+button:disabled { opacity: .6; cursor: default; }
+button.link { background: none; color: var(--accent); padding: 0; margin: 0; font-weight: 600; text-decoration: underline; }
+.settings-link { margin-top: 1rem; }
+.howto { margin: .5rem 0; font-size: .95rem; }
+.howto summary { cursor: pointer; color: var(--accent); }
+code { font-size: .9em; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 0 .25rem; }
+.error { color: var(--alert); font-weight: 600; margin-top: .75rem; }
+.done { color: var(--ok); font-weight: 600; }
+.waiting { color: var(--accent); font-weight: 600; }
+.step .hint { margin: .25rem 0 .5rem; }

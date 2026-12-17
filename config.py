@@ -21,7 +21,34 @@ SETTINGS = {
     'delete_after_upload': (bool, None),
     'output': (str, lambda v: None if v else 'must not be empty'),
     'min_free_gb': ((int, float), lambda v: None if v >= 0 else 'must be nonnegative'),
+    'backlog': (str, lambda v: None if v in ('skip', 'download') else 'must be skip or download'),
 }
+
+
+def explicit_options(parser, argv=None):
+    """Destinations given on the command line (they win over saved settings)."""
+    import argparse
+    import copy
+    quiet = copy.copy(parser)
+    quiet._actions = [copy.copy(a) for a in parser._actions]
+    for action in quiet._actions:
+        action.default = argparse.SUPPRESS
+    quiet._defaults = {}
+    given, _ = quiet.parse_known_args(argv)
+    return set(vars(given))
+
+
+def apply(args, settings, explicit):
+    """Copy saved settings onto args, except options given on the command line."""
+    for name, value in settings.items():
+        if name in explicit:
+            continue
+        if name == 'output':
+            value = Path(value)
+        elif name == 'min_free_gb':
+            value = float(value)
+        setattr(args, name, value)
+
 
 
 def validate(settings):

@@ -163,6 +163,13 @@ class ImmichClient:
         _, data = self._json('GET', '/server/version')
         return '{major}.{minor}.{patch}'.format(**data)
 
+    def key_info(self):
+        """-> (key name, set of permissions); 'all' means every permission."""
+        _, data = self._json('GET', '/api-keys/me')
+        if not isinstance(data, dict):
+            raise ImmichError('Unexpected /api-keys/me response')
+        return data.get('name', ''), set(data.get('permissions') or ())
+
     def check_key(self, albums=False):
         """Fail early unless the key is valid and may upload (and manage albums, if asked)."""
         _, data = self._json('GET', '/api-keys/me')
