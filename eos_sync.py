@@ -596,6 +596,8 @@ def sync(args):
         after_new = getattr(args, 'follow', None)
         if after_new is not None and catalog is not None and not (args.list or args.file or low_disk):
             try:
+                if downloaded:
+                    after_new()     # upload what this sync copied before watching for more
                 low_disk = follow(camera, catalog, args, st, seen, after_new, min_free,
                                   getattr(args, 'follow_clock', None), getattr(args, 'follow_sleep', None))[1]
             except (OSError, ValueError, RuntimeError, struct.error) as exc:

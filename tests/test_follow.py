@@ -59,7 +59,7 @@ class FollowTests(CameraTestCase):
         self.assert_read_only(fake)
         saved = {p.name: p.read_bytes() for p in self.output.rglob('IMG_0003.*')}
         self.assertEqual(saved, {'IMG_0003.JPG': new_jpg, 'IMG_0003.CR2': new_cr2})
-        self.assertEqual(uploads, [15.0])                       # uploaded right after the shot
+        self.assertEqual(uploads, [0.0, 15.0])                  # after the sync, then right after the shot
         # Closed after 60 quiet seconds counted from the shot, with a clean CloseSession.
         self.assertEqual(clock.now, 15.0 + eos_sync.FOLLOW_QUIET)
         self.assertEqual(fake.opcodes[-1], 0x1003)
@@ -69,7 +69,7 @@ class FollowTests(CameraTestCase):
         fake = FakeCamera(sample_objects())
         clock = Clock()
         out, uploads = self.run_follow(fake, clock)
-        self.assertEqual(uploads, [])
+        self.assertEqual(uploads, [0.0])                        # the first sync's 3 files
         self.assertEqual(clock.now, eos_sync.FOLLOW_QUIET)
         self.assertEqual(fake.opcodes.count(0x1009), 3)         # only the first sync's downloads
 
