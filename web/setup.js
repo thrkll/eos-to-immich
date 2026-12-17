@@ -1,27 +1,23 @@
 'use strict';
-// Setup steps, settings and the "keep this page" box. app.js calls window.eosSetup(status)
-// after every poll. Forms are filled from /settings.json once (and after each save),
-// never while the user is typing. The Immich API key is write-only: never sent back.
-(function () {
+// First-run setup steps, the settings screen and the "keep this page" box.
+// app.js calls window.eosSetup(status) after every poll. Forms are filled from
+// /settings.json when it loads and after each save, never while someone types.
+// The Immich API key is write-only: the page never receives it.
+{
   let view = null;          // /settings.json
-  let settingsOpen = false;
-  let editingImmich = false;
-  let last = null;          // last status snapshot
+  let last = null;          // last status
+  let editImmich = false;   // setup: reopen step 1
   const KINDS = ['jpeg', 'raw', 'video'];
-
-  const $ = function (id) { return document.getElementById(id); };
-  function show(id, on) { $(id).hidden = !on; }
-  function message(id, text) { $(id).textContent = text || ''; $(id).hidden = !text; }
+  const LABEL = {jpeg: 'JPEG', raw: 'RAW', video: 'videos'};
+  const $ = (id) => document.getElementById(id);
+  const show = (id, on) => { $(id).hidden = !on; };
+  const message = (id, text) => { $(id).textContent = text || ''; $(id).hidden = !text; };
 
   async function post(path, payload) {
-    const res = await fetch(path, {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(payload),
-      cache: 'no-store',
-    });
+    const res = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                   body: JSON.stringify(payload), cache: 'no-store'});
     let body = {};
-    try { body = await res.json(); } catch (e) { /* empty */ }
+    try { body = await res.json(); } catch (e) { /* no body */ }
     if (!res.ok) throw new Error(body.error || 'The server answered ' + res.status + '.');
     return body;
   }
@@ -34,7 +30,7 @@
     if (last) render(last);
   }
 
-  function includeFrom(s) {
+  function includeOf(s) {
     if (s.include) return s.include;
     if (s.photo_format === 'jpeg') return ['jpeg', 'video'];
     if (s.photo_format === 'raw') return ['raw', 'video'];
@@ -42,121 +38,110 @@
   }
 
   function fill() {
-    const s = view.settings;
+    const s = view.settings, fixed = view.fixed_by_options || [];
+    const include = includeOf(s);
+    const deleting = s.delete_after_upload === null || s.delete_after_upload === undefined ? true : !!s.delete_after_upload;
+    // Setup form
     $('immich-url').value = s.immich_url || '';
     $('immich-key').value = '';
-    show('key-saved-hint', view.immich_key_saved);
+    $('immich-key').placeholder = view.immich_key_saved ? 'Leave empty to keep the saved key' : '';
     const form = $('choices-form');
-    const include = includeFrom(s);
-    form.querySelectorAll('input[name=include]').forEach(function (box) {
-      box.checked = include.indexOf(box.value) >= 0;
-    });
+    form.querySelectorAll('input[name=include]').forEach((b) => { b.checked = include.includes(b.value); });
     form.elements.immich_day_albums.checked = !!s.immich_day_albums;
-    form.elements.delete_after_upload.checked = s.delete_after_upload === null || s.delete_after_upload === undefined
-      ? true : !!s.delete_after_upload;
-    if (s.backlog) form.querySelector('input[name=backlog][value=' + s.backlog + ']').checked = true;
-    const fixed = view.fixed_by_options || [];
-    ['include', 'immich_day_albums', 'delete_after_upload', 'backlog'].forEach(function (name) {
-      form.querySelectorAll('input[name=' + name + ']').forEach(function (input) {
-        input.disabled = fixed.indexOf(name) >= 0;
-      });
+    form.elements.delete_after_upload.checked = deleting;
+    // Settings screen
+    document.querySelectorAll('[data-include]').forEach((b) => {
+      b.checked = include.includes(b.dataset.include);
+      b.disabled = fixed.includes('include');
     });
-    $('immich-url').disabled = fixed.indexOf('immich_url') >= 0;
+    document.querySelector('[data-setting=immich_day_albums]').checked = !!s.immich_day_albums;
+    document.querySelector('[data-setting=delete_after_upload]').checked = deleting;
+    document.querySelectorAll('[data-setting]').forEach((b) => { b.disabled = fixed.includes(b.dataset.setting); });
+    $('set-url').textContent = s.immich_url || 'Not connected';
+    $('set-url-input').value = s.immich_url || '';
+    $('set-immich-change').hidden = fixed.includes('immich_url');
   }
 
-  function mark(id, done) {
-    $(id).textContent = done ? '✓' : $(id).dataset.n;
-    $(id).classList.toggle('num-done', done);
+  function stepState(id, state) {
+    const li = $('step-' + id);
+    li.classList.toggle('current', state === 'current');
+    li.classList.toggle('done', state === 'done');
+    li.classList.toggle('later', state === 'later');
+    const num = $('num-' + id);
+    if (state === 'done') {
+      num.innerHTML = '<svg><use href="#i-check"/></svg>';
+    } else {
+      num.textContent = num.dataset.n;
+    }
+    show('body-' + id, state === 'current');
   }
 
   function cameraWait(st) {
     const cam = st.camera;
     if (cam.state === 'connecting' || cam.state === 'scanning') {
-      return 'Camera found' + (cam.ip ? ' at ' + cam.ip : '') +
-        ', connecting… If the camera asks whether to connect, choose OK.';
+      return 'Camera found, connecting… If it asks whether to connect, choose OK on the camera.';
     }
     if (cam.state === 'error' || cam.state === 'missed') {
-      return "The camera was found but didn't accept the connection. Check that it is waiting for " +
-        'the smartphone, then switch the camera off and on to try again.';
+      return "The camera didn't accept the connection. Check that it is waiting for a smartphone, " +
+        'then switch it off and on to try again.';
     }
-    if (cam.ip) return 'Camera seen at ' + cam.ip + '. Waiting for it to connect…';
-    return 'Waiting for the camera to appear on the network…';
+    return 'Waiting for the camera to appear on your network…';
   }
 
-  // "Keep this page handy": once setup is done, until dismissed or opened as an app.
+  function renderSetup(st) {
+    const setup = st.setup;
+    const immichOpen = !setup.immich || editImmich;
+    const order = immichOpen ? 'immich' : !setup.paired ? 'camera' : 'choices';
+    const n = {immich: 1, camera: 2, choices: 3}[order];
+    $('setup-progress').textContent = 'Step ' + n + ' of 3';
+    stepState('immich', immichOpen ? 'current' : 'done');
+    stepState('camera', setup.paired ? 'done' : order === 'camera' ? 'current' : 'later');
+    stepState('choices', order === 'choices' ? 'current' : 'later');
+    $('sum-immich').textContent = setup.immich && view ? 'Connected to ' + (view.settings.immich_url || 'Immich') : '';
+    show('edit-immich', setup.immich && !editImmich);
+    $('sum-camera').textContent = setup.paired
+      ? 'Connected' + (st.camera.ip ? ' at ' + st.camera.ip : '') : '';
+    if (!setup.paired) $('camera-wait-text').textContent = cameraWait(st);
+    const objects = st.card.objects;
+    $('backlog-size').textContent = objects
+      ? 'About ' + objects.toLocaleString() + ' files. The first backup can take a long time.'
+      : 'The first backup can take a long time.';
+  }
+
+  function renderSettings(st) {
+    $('set-camera').textContent = st.camera.ip || 'Not seen yet';
+  }
+
+  function render(st) {
+    last = st;
+    if (!st.setup || !view) return;
+    if (!st.setup.complete) renderSetup(st);
+    else renderSettings(st);
+    saveBox(st.setup.complete);
+  }
+
+  // "Keep this page handy": after setup, until dismissed or opened as an installed app.
   function saveBox(complete) {
     const installed = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
     let dismissed = false;
     try { dismissed = localStorage.getItem('eos-save-dismissed') === '1'; } catch (e) { /* private mode */ }
     show('save-page', complete && !installed && !dismissed);
     const host = location.host;
-    const isAddress = /^[\d.:]+$/.test(host);
-    $('page-address').textContent = host + (isAddress ? ' (or eos-to-immich.local on most devices)' : '');
+    $('page-address').textContent = /^[\d.:]+$/.test(host) ? host : host;
     const ua = navigator.userAgent;
     let how;
     if (/iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
-      how = 'Tap the Share button, then “Add to Home Screen”. It then opens like an app.';
+      how = 'Tap Share, then “Add to Home Screen”. It opens like an app.';
     } else if (/Android/.test(ua)) {
-      how = 'Open the browser menu (⋮), then “Add to Home screen”. It then opens like an app.';
-    } else if (/Mac/.test(ua)) {
-      how = 'Press ⌘D to bookmark it.';
+      how = 'Open the browser menu (⋮), then “Add to Home screen”. It opens like an app.';
     } else {
-      how = 'Press Ctrl+D to bookmark it.';
+      how = 'Bookmark it with ' + (/Mac/.test(ua) ? '⌘D' : 'Ctrl+D') + ' to find it again.';
     }
     $('save-how').textContent = how;
   }
 
-  function render(st) {
-    last = st;
-    const setup = st.setup;
-    if (!setup) return;                       // not watch mode
-    const visible = !setup.complete || settingsOpen;
-    show('setup', visible);
-    show('open-settings', setup.complete && !settingsOpen);
-    show('close-settings', setup.complete && settingsOpen);
-    saveBox(setup.complete);
-    if (!visible || !view) return;
-
-    $('setup-title').textContent = setup.complete ? 'Settings' : 'Set up';
-    show('setup-intro', !setup.complete);
-    $('choices-title').textContent = setup.complete ? 'What to back up' : 'Choose what to back up';
-
-    // 1 Immich
-    mark('num-immich', setup.immich);
-    const immichDone = setup.immich && !editingImmich;
-    show('immich-done', immichDone);
-    show('immich-form', !immichDone);
-    if (immichDone) {
-      $('immich-done').replaceChildren('Connected to ' + (view.settings.immich_url || 'Immich') + '. ');
-      const change = document.createElement('button');
-      change.type = 'button';
-      change.className = 'link';
-      change.textContent = 'Change';
-      change.addEventListener('click', function () { editingImmich = true; render(last); });
-      $('immich-done').append(change);
-    }
-
-    // 2 Camera
-    mark('num-camera', setup.paired);
-    show('camera-done', setup.paired);
-    show('camera-todo', !setup.paired);
-    if (setup.paired) {
-      const objects = st.card.objects;
-      $('camera-done').textContent = 'Camera connected' + (st.camera.ip ? ' (' + st.camera.ip + ')' : '') +
-        (objects !== null && !setup.backlog ? '. About ' + objects.toLocaleString() + ' files on the card.' : '.');
-    } else {
-      $('camera-wait-text').textContent = cameraWait(st);
-    }
-
-    // 3 Choices
-    const decided = !!setup.backlog;
-    mark('num-choices', decided);
-    show('choices-wait', !setup.paired && !decided);
-    show('choices-form', setup.paired || decided);
-    show('backlog-field', !decided);
-  }
-
-  $('immich-form').addEventListener('submit', async function (ev) {
+  // ---- Setup: step 1
+  $('immich-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     message('immich-error', '');
     const button = $('immich-save');
@@ -164,46 +149,39 @@
     button.textContent = 'Checking…';
     try {
       await post('/api/immich', {url: $('immich-url').value, key: $('immich-key').value});
-      editingImmich = false;
+      editImmich = false;
       await loadView();
     } catch (err) {
       message('immich-error', err.message);
     } finally {
       button.disabled = false;
       button.textContent = 'Connect';
-      if (last) render(last);
     }
   });
+  $('edit-immich').addEventListener('click', () => { editImmich = true; if (last) render(last); });
 
-  $('choices-form').addEventListener('submit', async function (ev) {
+  // ---- Setup: step 3
+  $('choices-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     message('choices-error', '');
-    message('choices-done', '');
-    const form = ev.target;
-    const fixed = view.fixed_by_options || [];
-    const include = Array.prototype.filter.call(form.querySelectorAll('input[name=include]'),
-      function (box) { return box.checked; }).map(function (box) { return box.value; });
-    if (!include.length && fixed.indexOf('include') < 0) {
-      message('choices-error', 'Tick at least one of JPEG, RAW or Videos.');
+    const form = ev.target, fixed = view.fixed_by_options || [];
+    const include = [...form.querySelectorAll('input[name=include]:checked')].map((b) => b.value);
+    if (!include.length && !fixed.includes('include')) {
+      message('choices-error', 'Choose at least one of JPEG, RAW or videos.');
       return;
     }
     const payload = {
-      include: include,
+      include,
       immich_day_albums: form.elements.immich_day_albums.checked,
       delete_after_upload: form.elements.delete_after_upload.checked,
+      backlog: form.querySelector('input[name=backlog]:checked').value,
     };
-    const firstTime = last && last.setup && !last.setup.backlog;
-    if (firstTime) payload.backlog = form.querySelector('input[name=backlog]:checked').value;
-    fixed.forEach(function (name) { delete payload[name]; });
+    fixed.forEach((name) => { delete payload[name]; });
     const button = $('choices-save');
     button.disabled = true;
     try {
       await post('/api/settings', payload);
       await loadView();
-      message('choices-done', firstTime
-        ? 'All set. From now on, photos are backed up whenever the camera is on at home. ' +
-          'If the camera is still on, the first backup starts now.'
-        : 'Saved. The new settings apply from the next photo.');
     } catch (err) {
       message('choices-error', err.message);
     } finally {
@@ -211,24 +189,71 @@
     }
   });
 
-  $('open-settings').addEventListener('click', function () {
-    settingsOpen = true;
-    if (last) render(last);
-    $('setup').scrollIntoView({behavior: 'smooth'});
+  // ---- Settings: switches save at once
+  let toastTimer = null;
+  function toast(text, bad) {
+    const el = $('toast');
+    el.textContent = text;
+    el.classList.toggle('bad', !!bad);
+    clearTimeout(toastTimer);
+    if (!bad) toastTimer = setTimeout(() => { el.textContent = ''; }, 2500);
+  }
+  async function saveSetting(payload, box) {
+    try {
+      await post('/api/settings', payload);
+      await loadView();
+      toast('Saved');
+    } catch (err) {
+      box.checked = !box.checked;               // undo the switch
+      toast(err.message, true);
+    }
+  }
+  document.querySelectorAll('[data-include]').forEach((box) => box.addEventListener('change', () => {
+    const include = [...document.querySelectorAll('[data-include]:checked')].map((b) => b.dataset.include);
+    if (!include.length) {
+      box.checked = true;
+      toast('At least one of JPEG, RAW or videos stays on.', true);
+      return;
+    }
+    saveSetting({include}, box);
+  }));
+  document.querySelectorAll('[data-setting]').forEach((box) => box.addEventListener('change', () => {
+    saveSetting({[box.dataset.setting]: box.checked}, box);
+  }));
+  $('set-immich-change').addEventListener('click', () => {
+    show('set-immich-form', true);
+    show('set-immich-change', false);
+    $('set-url-input').focus();
   });
-  $('close-settings').addEventListener('click', function () {
-    settingsOpen = false;
-    editingImmich = false;
-    message('choices-done', '');
-    if (last) render(last);
-    window.scrollTo({top: 0, behavior: 'smooth'});
+  $('set-immich-cancel').addEventListener('click', () => {
+    show('set-immich-form', false);
+    show('set-immich-change', true);
+    message('set-immich-error', '');
   });
-  $('save-dismiss').addEventListener('click', function () {
+  $('set-immich-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    message('set-immich-error', '');
+    const button = $('set-immich-save');
+    button.disabled = true;
+    try {
+      await post('/api/immich', {url: $('set-url-input').value, key: $('set-key-input').value});
+      $('set-key-input').value = '';
+      show('set-immich-form', false);
+      show('set-immich-change', true);
+      await loadView();
+      toast('Immich connection saved');
+    } catch (err) {
+      message('set-immich-error', err.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  $('save-dismiss').addEventListener('click', () => {
     try { localStorage.setItem('eos-save-dismissed', '1'); } catch (e) { /* private mode */ }
     show('save-page', false);
   });
-
-  ['num-immich', 'num-camera', 'num-choices'].forEach(function (id, i) { $(id).dataset.n = String(i + 1); });
+  ['immich', 'camera', 'choices'].forEach((id, i) => { $('num-' + id).dataset.n = String(i + 1); });
   window.eosSetup = render;
   loadView();
-})();
+}

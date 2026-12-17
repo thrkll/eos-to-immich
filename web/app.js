@@ -172,49 +172,115 @@ function presence(st) {
           hint: 'Off, asleep or out of range. ' + joinHint};
 }
 
-function activity(list, events, now, empty) {
+const HERO_ICON = {ok: 'i-check', busy: 'i-sync', warn: 'i-warn', idle: 'i-camera'};
+
+const FAQ = [
+  ['Do I have to keep the camera on?',
+   ['No. At home, switch the camera on or half-press the shutter button. New photos are copied a few seconds later, and photos you take while it stays on are copied as you take them. About a minute after your last photo the camera is left alone, so it can switch itself off as usual.',
+    'If the camera switches off in the middle of copying, nothing is lost: that photo is copied again next time.']],
+  ['Can I delete photos from the memory card?',
+   ['Yes, once they are in Immich. When this page says your photos are backed up, you can delete them or format the card in the camera.',
+    'This never deletes or changes anything on the card. A photo you delete before it was copied is not backed up, so if in doubt, look for it in Immich first.']],
+  ['What happens when I am away from home?',
+   ['Nothing changes: your photos stay on the card. Back home, switch the camera on or half-press the shutter button, and they are copied and uploaded.']],
+  ['Does it drain the camera\u2019s battery?',
+   ['It never wakes the camera; it waits until the camera joins your Wi-Fi. While the camera is on, it checks for new photos every few seconds, which keeps the camera awake, and stops about a minute after your last photo so the camera can switch off.']],
+  ['Can I still use the Canon app on my phone?',
+   ['Yes. This has its own connection on the camera, and your phone\u2019s connection is kept. The camera talks to one of them at a time: after using the phone, make sure the camera joins your home Wi-Fi again.']],
+  ['Where do my photos end up?',
+   ['In the Immich account the API key belongs to, as the original files with all their details: date, camera settings and location if recorded. With \u201cAlbum per day\u201d, also in an album for each day.']],
+  ['Do my photos leave my home?',
+   ['Only to your own Immich server. There is no cloud service in between.']],
+  ['Why does it take a few seconds after switching on?',
+   ['The camera first joins your Wi-Fi network, which usually takes 10 to 15 seconds. Then copying starts.']],
+  ['What if Immich or this server is off?',
+   ['Photos stay on the camera until this server runs again. Photos already copied wait here and are uploaded as soon as Immich can be reached.']],
+  ['Which cameras work?',
+   ['Tested with the Canon EOS 80D. Other Canon EOS cameras with a \u201cConnect to smartphone\u201d Wi-Fi function may work but have not been tested yet.']],
+];
+
+function renderFaq() {
+  const list = document.getElementById('faq-list');
+  list.replaceChildren(...FAQ.map(function (item) {
+    const d = document.createElement('details');
+    const s = document.createElement('summary');
+    s.append(item[0]);
+    const chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    chev.setAttribute('class', 'chev');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', '#i-chev');
+    chev.append(use);
+    s.append(chev);
+    d.append(s, ...item[1].map(function (t) { const p = document.createElement('p'); p.textContent = t; return p; }));
+    return d;
+  }));
+}
+
+function activity(list, events, empty) {
   list.replaceChildren(...events.map(function (e) {
     const li = document.createElement('li');
     const time = document.createElement('time');
     time.textContent = new Date(e.time * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
     time.title = new Date(e.time * 1000).toLocaleString();
-    li.append(time, ' ', e.text);
+    const text = document.createElement('span');
+    text.textContent = e.text;
+    li.append(time, text);
     return li;
   }));
   if (!events.length) {
     const li = document.createElement('li');
-    li.className = 'muted';
+    li.className = 'empty';
     li.textContent = empty;
     list.append(li);
   }
 }
 
+// Which screen: setup until it is complete, then home, or settings (#settings).
+function route(st) {
+  const setup = st.setup;
+  const inSetup = !!setup && !setup.complete;
+  const inSettings = !inSetup && !!setup && location.hash === '#settings';
+  document.getElementById('view-setup').hidden = !inSetup;
+  document.getElementById('view-settings').hidden = !inSettings;
+  document.getElementById('view-home').hidden = inSetup || inSettings;
+  document.getElementById('open-settings').hidden = !setup || inSetup || inSettings;
+  document.getElementById('back').hidden = !inSettings;
+  document.querySelector('.logo').hidden = inSettings;
+  set('bar-title', inSettings ? 'Settings' : 'EOS to Immich');
+}
+
 function render(st) {
   const now = st.now;
+  route(st);
   const o = overview(st);
-  document.getElementById('overview').className = 'overview tone-' + o.tone;
+  document.getElementById('overview').className = 'hero tone-' + o.tone;
+  document.getElementById('hero-icon').firstElementChild.setAttribute('href', '#' + (HERO_ICON[o.tone] || 'i-camera'));
   set('headline', o.title);
   set('subline', o.line);
   document.getElementById('subline').hidden = !o.line;
   const pr = presence(st);
   document.getElementById('dot').className = 'dot dot-' + pr.dot;
   set('presence-label', pr.label);
-  set('presence-extra', pr.extra ? ' · ' + pr.extra : '');
+  set('presence-extra', pr.extra || '');
   set('presence-hint', pr.hint);
   document.getElementById('presence-hint').hidden = !pr.hint;
 
   const tr = st.transfer;
   document.getElementById('progress').hidden = !tr;
   if (tr) {
-    const bar = document.getElementById('progress-bar');
-    bar.max = tr.expected || 1;
-    bar.value = tr.received;
-    const pct = tr.expected ? Math.floor(100 * tr.received / tr.expected) + '% of ' : '';
-    set('progress-text', tr.name + ': ' + pct + mib(tr.expected));
+    const pct = tr.expected ? Math.min(100, 100 * tr.received / tr.expected) : 0;
+    document.getElementById('progress-fill').style.width = pct.toFixed(1) + '%';
+    set('progress-text', tr.name + ' · ' + Math.floor(pct) + '% of ' + mib(tr.expected));
   }
-  activity(document.getElementById('summary'), (st.summary || []).slice(0, 8), now, 'Nothing yet.');
+  activity(document.getElementById('summary'), (st.summary || []).slice(0, 8), 'Nothing yet. Activity shows up here once the camera has been on.');
 
-  // Details
+  const local = st.local || {};
+  const backed = (local.uploaded || 0) + (local.duplicate || 0);
+  set('stat-backed', st.local ? plural(backed, 'file') : '–');
+  set('stat-pending', st.local ? (local.upload_pending ? plural(local.upload_pending, 'file') : 'None') : '–');
+  set('stat-free', size(st.storage.free));
+
+  // Technical details
   const cam = st.camera;
   set('camera-state', CAMERA_STATES[cam.state] || cam.state);
   set('camera-ip', cam.ip || '–');
@@ -224,7 +290,6 @@ function render(st) {
   set('camera-success', ago(cam.last_success, now));
   set('camera-next', cam.next_attempt ? 'in ' + Math.max(0, Math.round(cam.next_attempt - now)) + ' s' : '–');
   set('camera-error', cam.last_error || 'none');
-
   const card = st.card;
   const partial = card.as_of !== null && !card.complete ? ' (partial scan)' : '';
   set('card-objects', count(card.objects) + partial);
@@ -232,12 +297,10 @@ function render(st) {
   set('card-asof', card.as_of === null ? 'not yet' : ago(card.as_of, now));
   set('session-downloaded', count(st.session.downloaded));
   set('session-present', count(st.session.present));
-
   const im = st.immich;
-  set('immich-state', im.enabled ? (IMMICH_STATES[im.state] || im.state) : 'Not configured (local backup only)');
+  set('immich-state', im.enabled ? (IMMICH_STATES[im.state] || im.state) : 'Not configured');
   set('immich-pass', im.enabled ? ago(im.last_pass, now) : '–');
   set('immich-error', im.last_error || 'none');
-  const local = st.local || {};
   set('local-pending', count(local.upload_pending));
   set('local-uploaded', count(local.uploaded));
   set('local-duplicate', count(local.duplicate));
@@ -246,26 +309,33 @@ function render(st) {
   set('local-incomplete', count(local.download_incomplete));
   set('local-skipped', count(local.skipped));
   const sto = st.storage;
-  const low = sto.free !== null && sto.min_free !== null && sto.free < sto.min_free ? ' (below the minimum; downloads stop)' : '';
+  const low = sto.free !== null && sto.min_free !== null && sto.free < sto.min_free ? ' (below the minimum; copying stops)' : '';
   set('storage-free', size(sto.free) + low);
   set('started', ago(st.started, now));
-  activity(document.getElementById('events'), st.events, now, 'Nothing yet.');
+  activity(document.getElementById('events'), st.events, 'Nothing yet.');
   if (window.eosSetup) window.eosSetup(st);
 }
+
+let lastStatus = null;
 
 async function poll() {
   const conn = document.getElementById('conn');
   try {
     const res = await fetch('/status.json', {cache: 'no-store'});
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    render(await res.json());
+    lastStatus = await res.json();
+    render(lastStatus);
     conn.hidden = true;
   } catch (err) {
-    conn.textContent = "Can't reach the backup service (" + err.message + '). What you see may be out of date.';
+    conn.textContent = "Can't reach the backup service right now. What you see may be out of date.";
     conn.hidden = false;
   }
 }
 
+renderFaq();
+document.getElementById('open-settings').addEventListener('click', function () { location.hash = '#settings'; });
+document.getElementById('back').addEventListener('click', function () { location.hash = ''; });
+window.addEventListener('hashchange', function () { if (lastStatus) render(lastStatus); window.scrollTo(0, 0); });
 poll();
 setInterval(function () { if (!document.hidden) poll(); }, POLL_MS);
 document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });
