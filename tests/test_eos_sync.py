@@ -657,11 +657,80 @@ class CliTests(CameraTestCase):
                 return exc.code, out.getvalue()
         return 0, out.getvalue()
 
-    def test_ip_is_required(self):
-        with mock.patch.object(sys, 'argv', ['eos_sync.py', '--guid', TEST_GUID]), \
-                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+    def announcements(self, *packets):
+        """Patch the SSDP listener: deliver packets in order, then time out."""
+        queue = list(packets)
+        listener = mock.Mock()
+        return (mock.patch.object(eos_sync.watch, 'open_listener', return_value=listener),
+                mock.patch.object(eos_sync.watch, 'receiver',
+                                  return_value=lambda timeout: queue.pop(0) if queue else None),
+                mock.patch.object(eos_sync.watch, 'SETTLE', 0))
+
+    def test_without_ip_the_camera_is_found_from_its_announcement_and_remembered(self):
+        from test_watch import CANON_NT, UUID, notify
+        data = self.output.parent / 'data'
+        fake = FakeCamera({})
+        packets = [(notify('ssdp:alive', nt='upnp:rootdevice', uuid='uuid:other-device'), ('192.0.2.50', 1900)),
+                   (notify('ssdp:alive', nt=CANON_NT), ('192.0.2.10', 1900))]
+        p1, p2, p3 = self.announcements(*packets)
+        with p1, p2, p3:
+            code, out = self.run_main(fake, '--data-dir', str(data), '--guid', TEST_GUID, '--list')
+        self.assertEqual(code, 0, out)
+        self.assertIn('Found a Canon camera at 192.0.2.10', out)
+        self.assertIsNotNone(fake.init_command)
+        saved = json.loads((data / 'camera.json').read_text())
+        self.assertEqual(saved, {'ip': '192.0.2.10', 'uuid': UUID[5:]})
+        self.assertNotIn(UUID[5:], out)     # the uuid is a hardware identifier: never logged
+        self.assertEqual((data / 'camera.json').stat().st_mode & 0o777, 0o600)
+
+    def test_without_ip_no_announcement_fails_with_a_hint(self):
+        data = self.output.parent / 'data'
+        p1, p2, p3 = self.announcements()
+        with p1, p2, p3, mock.patch.object(eos_sync, 'DISCOVER_TIMEOUT', 0.05), \
+                mock.patch.object(eos_sync.Camera, 'connect', side_effect=AssertionError('connected')):
+            code, out = self.run_main(FakeCamera({}), '--data-dir', str(data), '--guid', TEST_GUID, '--list')
+        self.assertEqual(code, 1)
+        self.assertIn('no camera announced itself', out)
+        self.assertFalse((data / 'camera.json').exists())
+
+    def test_remembered_address_that_fails_is_replaced_by_the_announced_one(self):
+        from test_watch import CANON_NT, UUID, notify
+        data = self.output.parent / 'data'
+        data.mkdir()
+        (data / 'camera.json').write_text(json.dumps({'ip': '192.0.2.10', 'uuid': UUID[5:]}))
+        fake = FakeCamera({})
+        tried = []
+        real = socket.create_connection
+
+        def connect(address, *a, **kw):
+            tried.append(address[0])
+            if address[0] == '192.0.2.10':
+                raise ConnectionRefusedError('old address')
+            return real(('127.0.0.1', fake.port), *a, **kw)
+
+        p1, p2, p3 = self.announcements((notify('ssdp:alive', nt=CANON_NT), ('192.0.2.77', 1900)))
+        out = io.StringIO()
+        with fake, p1, p2, p3, mock.patch.object(eos_sync.socket, 'create_connection', connect), \
+                mock.patch.object(sys, 'argv', ['eos_sync.py', '--data-dir', str(data), '--guid', TEST_GUID,
+                                                '--list']), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             eos_sync.main()
-        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(tried[0], '192.0.2.10')
+        self.assertEqual(tried[-1], '192.0.2.77')
+        self.assertIn('Camera is now at 192.0.2.77', out.getvalue())
+        self.assertEqual(json.loads((data / 'camera.json').read_text())['ip'], '192.0.2.77')
+
+    def test_explicit_ip_failure_does_not_wait_for_announcements(self):
+        data = self.output.parent / 'data'
+        with mock.patch.object(eos_sync.watch, 'open_listener', side_effect=AssertionError('listened')), \
+                mock.patch.object(eos_sync.socket, 'create_connection',
+                                  side_effect=ConnectionRefusedError('refused')), \
+                mock.patch.object(sys, 'argv', ['eos_sync.py', '--ip', '192.0.2.10', '--data-dir', str(data),
+                                                '--guid', TEST_GUID, '--list']), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit) as cm:
+            eos_sync.main()
+        self.assertEqual(cm.exception.code, 1)
 
     def test_whole_card_run_without_backlog_choice_is_refused_before_contact(self):
         argv = ['eos_sync.py', '--ip', '127.0.0.1', '--data-dir', str(self.data),

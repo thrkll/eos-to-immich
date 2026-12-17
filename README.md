@@ -33,12 +33,13 @@ MOV downloads and files larger than 4 GiB are untested.
 ### Pair the camera (first run)
 
 1. On the camera, set up a new smartphone connection on your home Wi-Fi, using an unused profile so existing phone pairings are kept, and leave it waiting for the smartphone.
-2. Find the camera's IP address (router device list), and preferably reserve it in the router.
-3. From the server, with no phone app or other PTP/IP client connected:
+2. From the server, with no phone app or other PTP/IP client connected:
 
 ```sh
-python3 eos_sync.py --ip CAMERA_IP --limit 20 --list
+python3 eos_sync.py --limit 20 --list
 ```
+
+No IP address is needed. eos_sync waits up to 3 minutes for the camera to announce itself on the network (as it does for the phone app), connects to it and remembers it in `data/camera.json`. It recognises the camera by its network announcement, not its address, so a camera that gets a new address from the router is still found; no router reservation is needed. The first Canon camera announcing itself in smartphone mode is adopted, so with several Canon cameras on the network, give the right one's address once with `--ip`. The server must be on the same network as the camera (see [Watch mode](#watch-mode-experimental)). Status: simulated tests only; not yet checked with the camera.
 
 On the first run a random client identity is created in `./data/identity.json` (change the location with `--data-dir`). Approve the connection on the camera within 60 seconds. Later runs reuse the saved identity and need no approval. Keep the data directory: losing `identity.json` means pairing again. It is private and must not be committed.
 
@@ -49,7 +50,7 @@ To keep an identity that is already paired, pass it once on the first run: `--gu
 Download one known file into a test directory:
 
 ```sh
-python3 eos_sync.py --ip CAMERA_IP --limit 20 --file IMG_0001.JPG --output ./downloads
+python3 eos_sync.py --limit 20 --file IMG_0001.JPG --output ./downloads
 ```
 
 Substitute a filename from the listing.
@@ -103,7 +104,7 @@ python3 eos_sync.py --immich-url https://photos.example.com --immich-check
 Download from the camera, then upload new originals after the camera session has closed:
 
 ```sh
-python3 eos_sync.py --ip CAMERA_IP --output ./downloads --immich-url https://photos.example.com
+python3 eos_sync.py --output ./downloads --immich-url https://photos.example.com
 ```
 
 Use `--upload-only` to retry pending uploads without contacting the camera. How uploads work:
@@ -128,7 +129,7 @@ By default uploads only appear in the Immich timeline. Add `--immich-day-albums`
 Three hardware runs so far (EOS 80D). The first two found two trigger bugs (a re-announcement loop, then missed off/on and half-press wakes). With the current rule, a power-on, an off/on and a half-press wake each gave exactly one sync, the camera's own re-announcements were ignored, it slept normally, and SIGTERM gave exit code 130. A fourth run downloaded 3 new RAW+JPEG shots on a power-on wake, uploaded them and added them to the day's album. With the scan cache and `--backlog skip` (no `--limit`), a wake after new shots read 22 of 5,605 files' details and transferred only the 3 new shots. Long unattended runs are not tested yet.
 
 ```sh
-python3 eos_sync.py --watch --ip CAMERA_IP --output ./downloads --immich-url https://photos.example.com
+python3 eos_sync.py --watch --output ./downloads --immich-url https://photos.example.com
 ```
 
 Watch mode keeps running and syncs every time the camera's Wi-Fi comes on (switching it on, or waking it with a half-press):
@@ -139,7 +140,8 @@ Watch mode keeps running and syncs every time the camera's Wi-Fi comes on (switc
 - If the camera disappears mid-download (out of range, battery), the session times out after 60 seconds without data. The partial file is kept as `.part`, and the file is downloaded again from the start on a later wake.
 - When you come home, the camera has to be on (or woken with a half-press) with its Wi-Fi connected for anything to happen; watch mode cannot wake it.
 - A failed connection is retried at most 3 times per wake, at least 20 seconds apart (the camera refuses new sessions for about 15 seconds after one ends). After that it waits for the next wake.
-- On start it tries once straight away, in case the camera is already awake.
+- On start it tries once straight away at the remembered address, in case the camera is already awake. With no remembered camera it waits for the first Canon camera to announce itself in smartphone mode, and it follows the camera to a new address when the router changes it.
+- `--ip` is optional in every mode: without it the camera is found from its announcement and remembered in `DATA_DIR/camera.json`, which contains a hardware identifier of the camera and is private.
 - Only one process at a time can use a data directory (`DATA_DIR/lock`), in watch and one-shot mode alike.
 - Ctrl-C or SIGTERM stops it cleanly with exit code 130, as in one-shot mode.
 - A first full scan reads every file's details on the card (about 2 minutes for 5,587 files on an EOS 80D); later wakes read only new files and a few spot checks (see [Later scans](#later-scans)). Watch mode needs the `--backlog` decision too. Shooting while a session is open worked normally on the 80D.
@@ -147,7 +149,7 @@ Watch mode keeps running and syncs every time the camera's Wi-Fi comes on (switc
 ### Status page (optional)
 
 ```sh
-python3 eos_sync.py --watch --ip CAMERA_IP --output ./downloads --dashboard-port 8765
+python3 eos_sync.py --watch --output ./downloads --dashboard-port 8765
 ```
 
 With `--dashboard-port`, watch mode also serves a read-only page at `http://127.0.0.1:8765/`. It answers one question in one sentence (for example "All photos are backed up", "Copying photos from the camera…" or "Can't upload to Immich"), shows whether the camera is on the Wi-Fi network with a coloured dot (green on Wi-Fi, yellow connecting or copying, red not on Wi-Fi or the connection failed, grey not seen yet) and when it last synced. eos_sync only sees the camera's network announcements, not its power switch: a camera that has just been switched on shows as not on Wi-Fi until it joins the network, its brief sign-off when it re-announces itself is ignored, and a camera not heard from for 3 minutes is shown as probably off. "Up to date" means a sync finished after the camera's last wake; otherwise the page says only that the photos copied so far are backed up. The page also shows a progress bar during transfers and lists recent activity in plain words. Counts, errors, free space and the full log are under Details. It refreshes every second while it is open in a visible tab. After you wake the camera, expect several seconds before it appears: the camera first rejoins Wi-Fi and announces itself, then eos_sync waits 3 seconds before connecting. The page only shows what the sync process last recorded: opening it never contacts the camera, the catalog or Immich, and it has no buttons. By default it listens on 127.0.0.1 only, so it can be opened on the computer running eos_sync, or from elsewhere through an SSH tunnel (`ssh -L 8765:127.0.0.1:8765 HOST`).
@@ -165,7 +167,7 @@ docker build -t eos-to-immich .
 docker run -d --name eos-to-immich --restart unless-stopped \
   --network host --user "$(id -u):$(id -g)" \
   -v "$PWD/data:/data" -v "$HOME/eos-photos:/downloads" \
-  eos-to-immich --watch --ip CAMERA_IP --data-dir /data --output /downloads \
+  eos-to-immich --watch --data-dir /data --output /downloads \
   --immich-url http://127.0.0.1:2283 --immich-allow-http
 ```
 

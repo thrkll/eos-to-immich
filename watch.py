@@ -14,8 +14,16 @@ An alive also counts as a wake when nothing was heard from the camera for STALE
 seconds: the byebye is a multicast datagram that can be lost, and a camera coming
 back into range (the main use: shooting away from home) has not been verified to
 send one. The cost is at most one extra short session per lone alive.
+
+Discovery: every NOTIFY carries the camera's fixed UPnP uuid in its USN, and one of
+each burst names Canon's smartphone service. The camera is therefore recognised by
+its uuid, not its address: CameraAddress adopts the first camera that announces the
+smartphone service (or the one at --ip), remembers it in DATA_DIR/camera.json and
+follows it when DHCP gives it a new address. The uuid contains a hardware
+identifier: it is private and never logged.
 """
 import fcntl
+import json
 import os
 import select
 import socket
@@ -28,10 +36,12 @@ COOLDOWN = 20.0   # minimum gap after any session or attempt (camera needs ~15 s
 ATTEMPTS = 3      # connection attempts per wake before waiting for the next one
 REANNOUNCE = 25.0 # the first wake this soon after a completed session is the camera's own re-announce
 STALE = 120.0     # an alive after this much silence from the camera is a new wake, byebye or not
+CANON_SERVICE = 'ICPO-SmartPhoneEOSSystemService'   # in the NT of the camera's smartphone-mode announcement
+CAMERA_FILE = 'camera.json'
 
 
-def parse_notify(data):
-    """Return the NTS value ('ssdp:alive', 'ssdp:byebye') of an SSDP NOTIFY, else None."""
+def notify_headers(data):
+    """Return the lower-cased header names and values of an SSDP NOTIFY, else None."""
     try:
         text = data.decode('latin-1')
     except Exception:  # pragma: no cover - latin-1 decodes any bytes
@@ -39,11 +49,115 @@ def parse_notify(data):
     lines = text.split('\r\n') if '\r\n' in text else text.split('\n')
     if not lines or not lines[0].upper().startswith('NOTIFY '):
         return None
+    headers = {}
     for line in lines[1:]:
         name, sep, value = line.partition(':')
-        if sep and name.strip().lower() == 'nts':
-            return value.strip().lower() or None
-    return None
+        if sep:
+            headers.setdefault(name.strip().lower(), value.strip())
+    return headers
+
+
+def parse_notify(data):
+    """Return the NTS value ('ssdp:alive', 'ssdp:byebye') of an SSDP NOTIFY, else None."""
+    headers = notify_headers(data)
+    return (headers.get('nts') or '').lower() or None if headers else None
+
+
+def notify_uuid(headers):
+    """The device uuid from a NOTIFY's USN ('uuid:X::urn:...' -> 'X'), lower-cased, else None."""
+    usn = headers.get('usn', '')
+    if not usn.lower().startswith('uuid:'):
+        return None
+    return usn[5:].split('::', 1)[0].strip().lower() or None
+
+
+def is_canon_smartphone(headers):
+    return CANON_SERVICE.lower() in headers.get('nt', '').lower()
+
+
+class CameraAddress:
+    """Which announcements come from our camera, and where it is now.
+
+    ip: address to connect to (from --ip, the saved file, or the latest announcement).
+    uuid: the camera's UPnP uuid once learnt; from then on it alone decides a match,
+    so a new DHCP address is followed. Without a uuid: --ip (or the saved address)
+    decides, and with no address either, the first camera announcing Canon's
+    smartphone service is adopted. path=None keeps everything in memory (tests, --ip).
+    """
+
+    def __init__(self, ip=None, uuid=None, path=None, log=None):
+        self.ip, self.uuid, self.path = ip, uuid, path
+        self.log = log or (lambda msg: None)
+
+    @classmethod
+    def load(cls, data_dir, ip=None, log=None):
+        """Saved camera from DATA_DIR/camera.json; an explicit ip overrides the saved address."""
+        path = os.path.join(str(data_dir), CAMERA_FILE)
+        saved = {}
+        try:
+            with open(path, encoding='utf-8') as handle:
+                saved = json.load(handle)
+            if not isinstance(saved, dict):
+                raise ValueError('not an object')
+        except FileNotFoundError:
+            saved = {}
+        except (OSError, ValueError) as exc:
+            raise ValueError(f'Invalid camera file {path}: {exc}') from exc
+        return cls(ip or saved.get('ip'), saved.get('uuid'), path, log)
+
+    def save(self):
+        if self.path is None:
+            return
+        temp = f'{self.path}.tmp'
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            json.dump({'ip': self.ip, 'uuid': self.uuid}, handle, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, self.path)
+
+    def match(self, source_ip, headers):
+        """True if this NOTIFY is from our camera; learns its uuid and follows address changes."""
+        uuid = notify_uuid(headers)
+        if self.uuid is not None:
+            if uuid != self.uuid:
+                return False
+            if source_ip != self.ip:
+                self.log(f'Camera is now at {source_ip}' if self.ip else f'Found the camera at {source_ip}')
+                self.ip = source_ip
+                self.save()
+            return True
+        if self.ip is not None:
+            if source_ip != self.ip:
+                return False
+            if uuid and is_canon_smartphone(headers):
+                self.uuid = uuid
+                self.save()
+            return True
+        if uuid and is_canon_smartphone(headers):
+            self.ip, self.uuid = source_ip, uuid
+            self.log(f'Found a Canon camera at {source_ip}')
+            self.save()
+            return True
+        return False
+
+
+def discover(camera, recv, timeout, clock=time.monotonic):
+    """Wait up to timeout seconds for an announcement from camera (a CameraAddress).
+
+    Returns True once one arrives (camera.ip is then current), False on timeout.
+    """
+    deadline = clock() + timeout
+    while True:
+        remaining = deadline - clock()
+        if remaining <= 0:
+            return False
+        packet = recv(min(remaining, 5.0))
+        if packet is None:
+            continue
+        headers = notify_headers(packet[0])
+        if headers and camera.match(packet[1][0], headers):
+            return True
 
 
 def open_listener(group=SSDP_GROUP, port=SSDP_PORT):
@@ -97,15 +211,18 @@ class InstanceLock:
 class Watcher:
     """Runs sync_camera() once per camera wake, then upload().
 
-    sync_camera() returns True when the camera session completed. upload() runs
+    sync_camera() connects to self.camera.ip and returns True when the camera
+    session completed. upload() runs
     after each wake whatever the camera result, so earlier pending uploads proceed.
     recv, clock and sleep are injectable for tests.
     """
 
-    def __init__(self, camera_ip, sync_camera, upload, recv, clock=time.monotonic,
+    def __init__(self, camera, sync_camera, upload, recv, clock=time.monotonic,
                  sleep=time.sleep, log=None, settle=SETTLE, cooldown=COOLDOWN, attempts=ATTEMPTS,
                  reannounce=REANNOUNCE, stale=STALE, status=None):
-        self.camera_ip, self.sync_camera, self.upload = camera_ip, sync_camera, upload
+        # camera: a CameraAddress, or a fixed IP address string.
+        self.camera = camera if isinstance(camera, CameraAddress) else CameraAddress(camera)
+        self.sync_camera, self.upload = sync_camera, upload
         self.recv, self.clock, self.sleep = recv, clock, sleep
         self.log = log or (lambda msg: print(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {msg}', flush=True))
         self.settle, self.cooldown, self.attempts = settle, cooldown, attempts
@@ -160,9 +277,10 @@ class Watcher:
         if packet is None:
             return False
         data, source = packet[0], (packet[1][0], packet[1][1])
-        if source[0] != self.camera_ip:
+        headers = notify_headers(data)
+        if headers is None or not self.camera.match(source[0], headers):
             return False
-        nts = parse_notify(data)
+        nts = (headers.get('nts') or '').lower() or None
         if nts is None:
             return False
         heard_at, self.heard_at = self.heard_at, self.clock()
@@ -202,7 +320,12 @@ class Watcher:
 
     def run(self, startup_attempt=True):
         """Loop until interrupted (KeyboardInterrupt, raised by SIGTERM in eos_sync.main)."""
-        self.log(f'Watching for camera {self.camera_ip} (SSDP, listen only)')
+        if self.camera.ip is None:
+            self.log('Watching for a Canon camera (SSDP, listen only): switch it on, '
+                     'or wake it with a half-press of the shutter button')
+            startup_attempt = False
+        else:
+            self.log(f'Watching for camera {self.camera.ip} (SSDP, listen only)')
         if startup_attempt:
             # The camera may already be awake; its next announcement could be minutes away.
             self.handle_wake(1)

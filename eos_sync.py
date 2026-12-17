@@ -31,6 +31,7 @@ VIDEO = {'.mp4', '.mov'}
 MEDIA = JPEG | RAW | VIDEO
 PHOTO_FORMATS = {'both': MEDIA, 'jpeg': JPEG | VIDEO, 'raw': RAW | VIDEO}
 IDENTITY_FILE = 'identity.json'
+DISCOVER_TIMEOUT = 180   # seconds a one-shot run waits for the camera to announce itself
 STATE_FILE = 'state.sqlite3'
 IO_TIMEOUT = 60   # seconds without data before a session counts as lost (camera out of range)
 
@@ -551,7 +552,8 @@ def main():
 
 def _main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--ip', help='Camera IP address (required unless only uploading/checking)')
+    parser.add_argument('--ip', help='Camera IP address. Without it the camera is found from its Wi-Fi '
+                             'announcement and remembered in DATA_DIR/camera.json')
     parser.add_argument('--data-dir', type=Path, default=Path('data'),
                         help='Persistent state directory: client identity, catalog, API key (default: ./data)')
     parser.add_argument('--guid', help='Use this client GUID on first run, e.g. an existing pairing (keep private)')
@@ -599,8 +601,6 @@ def _main():
     if args.min_free_gb < 0:
         parser.error('--min-free-gb must be nonnegative')
     use_camera = not (args.upload_only or args.immich_check)
-    if use_camera and not args.ip:
-        parser.error('--ip is required unless --upload-only or --immich-check is given')
     if (args.upload_only or args.immich_check) and not args.immich_url:
         parser.error('--upload-only and --immich-check need --immich-url')
     if args.immich_key_file is None:
@@ -633,7 +633,7 @@ def _main():
             run_watch(args)
             return
         failures = []
-        if use_camera and not camera_pass(args):
+        if use_camera and not oneshot_camera_pass(args):
             failures.append('camera')
         if args.immich_url and not args.list and not upload_pass(args):
             failures.append('upload')
@@ -685,6 +685,60 @@ def camera_pass(args):
         refresh_status(args)
 
 
+def _camera_log(msg):
+    print(f'{time.strftime("%Y-%m-%d %H:%M:%S")} {msg}', flush=True)
+
+
+def _wait_for_announcement(camera, timeout):
+    try:
+        sock = watch.open_listener()
+    except OSError as exc:
+        print(f'FAILED: cannot listen for the camera on UDP port {watch.SSDP_PORT}: {exc}',
+              file=sys.stderr, flush=True)
+        return False
+    try:
+        found = watch.discover(camera, watch.receiver(sock), timeout)
+    finally:
+        sock.close()
+    if not found:
+        print(f'FAILED: no camera announced itself within {timeout:.0f} s. Is its Wi-Fi on, in '
+              'smartphone mode, on the same network as this computer?', file=sys.stderr, flush=True)
+        return False
+    time.sleep(watch.SETTLE)
+    return True
+
+
+def oneshot_camera_pass(args):
+    """camera_pass() at --ip, the remembered address or a discovered one.
+
+    Without --ip: with no remembered address, wait for the camera to announce itself;
+    if the remembered address fails, wait for an announcement and try once more (the
+    camera may have a new address, or have been asleep).
+    """
+    try:
+        camera = watch.CameraAddress.load(args.data_dir, args.ip, log=_camera_log)
+    except ValueError as exc:
+        print(f'FAILED: {exc}', file=sys.stderr, flush=True)
+        return False
+    remembered = camera.ip is not None and not args.ip
+    if camera.ip is None:
+        _camera_log(f'Looking for the camera (up to {DISCOVER_TIMEOUT // 60} min): switch it on with its '
+                    'smartphone Wi-Fi connection, or wake it with a half-press of the shutter button')
+        if not _wait_for_announcement(camera, DISCOVER_TIMEOUT):
+            return False
+    explicit, args.ip = args.ip, camera.ip
+    if camera_pass(args):
+        return True
+    if explicit or not remembered:
+        return False    # --ip, or the camera has just announced itself: nothing to look for
+    _camera_log(f'Could not reach the camera at {camera.ip}; waiting for it to announce itself '
+                f'(up to {DISCOVER_TIMEOUT // 60} min, half-press the shutter button to wake it)')
+    if not _wait_for_announcement(camera, DISCOVER_TIMEOUT):
+        return False
+    args.ip = camera.ip
+    return camera_pass(args)
+
+
 def _backed_up(args):
     local = _status(args).snapshot()['local'] or {}
     return local.get('uploaded', 0) + local.get('duplicate', 0)
@@ -726,7 +780,6 @@ def upload_pass(args):
 def run_watch(args):
     """Sync on every camera wake until Ctrl-C/SIGTERM (handled by main())."""
     st = _status(args)
-    st.update('camera', ip=args.ip)
     st.update('immich', enabled=bool(args.immich_url))
     refresh_status(args)
 
@@ -752,10 +805,22 @@ def run_watch(args):
         else:
             log(f'Status page: {url}')
     try:
+        try:
+            camera = watch.CameraAddress.load(args.data_dir, args.ip, log=log)
+        except ValueError as exc:
+            print(f'FAILED: {exc}', file=sys.stderr, flush=True)
+            sys.exit(1)
+        st.update('camera', ip=camera.ip)
+
+        def sync_camera():
+            args.ip = camera.ip
+            st.update('camera', ip=camera.ip)
+            return camera_pass(args)
+
         sock = watch.open_listener()
         try:
             upload = (lambda: upload_pass(args)) if args.immich_url else (lambda: None)
-            watch.Watcher(args.ip, lambda: camera_pass(args), upload, watch.receiver(sock),
+            watch.Watcher(camera, sync_camera, upload, watch.receiver(sock),
                           log=log, status=st).run()
         finally:
             sock.close()

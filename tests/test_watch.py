@@ -30,16 +30,25 @@ OTHER = '192.0.2.99'
 UUID = 'uuid:00000000-0000-0000-0000-000000000000'
 
 
-def notify(nts, nt='upnp:rootdevice'):
+CANON_NT = 'urn:schemas-canon-com:service:ICPO-SmartPhoneEOSSystemService:1'
+
+
+def notify(nts, nt='upnp:rootdevice', uuid=UUID):
     lines = ['NOTIFY * HTTP/1.1', 'Host: 239.255.255.250:1900', 'Cache-Control: max-age=1800',
              f'Location: http://{CAMERA}:49152/upnp/CameraDevDesc.xml', f'NT: {nt}', f'NTS: {nts}',
-             'Server: Camera OS/1.0 UPnP/1.0 Canon Device Discovery/1.0', f'USN: {UUID}::{nt}', '', '']
+             'Server: Camera OS/1.0 UPnP/1.0 Canon Device Discovery/1.0', f'USN: {uuid}::{nt}', '', '']
     return '\r\n'.join(lines).encode('latin-1')
 
 
-def wake(port, ip=CAMERA):
-    """One camera wake as observed: byebye burst, then alive burst, from one source port."""
-    return [(notify('ssdp:byebye'), (ip, port))] * 3 + [(notify('ssdp:alive'), (ip, port))] * 4
+def wake(port, ip=CAMERA, uuid=UUID):
+    """One camera wake as observed: byebye burst, then alive burst, from one source port.
+
+    Each burst names the root device, then Canon's smartphone service (as on the 80D).
+    """
+    def burst(nts, count):
+        return ([(notify(nts, uuid=uuid), (ip, port))] * (count - 1)
+                + [(notify(nts, nt=CANON_NT, uuid=uuid), (ip, port))])
+    return burst('ssdp:byebye', 3) + burst('ssdp:alive', 4)
 
 
 class Done(Exception):
@@ -350,3 +359,68 @@ class SignalTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CameraAddressTests(unittest.TestCase):
+    """Discovery by announcement (simulated; the 80D's NOTIFY shape with a placeholder uuid)."""
+
+    def headers(self, nts='ssdp:alive', nt=CANON_NT, uuid=UUID):
+        return watch.notify_headers(notify(nts, nt=nt, uuid=uuid))
+
+    def test_uuid_is_read_from_the_usn(self):
+        self.assertEqual(watch.notify_uuid(self.headers()), UUID[5:])
+        self.assertEqual(watch.notify_uuid({'usn': 'uuid:ABC'}), 'abc')
+        self.assertIsNone(watch.notify_uuid({'usn': 'urn:x'}))
+        self.assertIsNone(watch.notify_uuid({}))
+
+    def test_first_canon_smartphone_camera_is_adopted_and_saved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = []
+            cam = watch.CameraAddress.load(tmp, log=logs.append)
+            self.assertIsNone(cam.ip)
+            self.assertFalse(cam.match(OTHER, self.headers(nt='upnp:rootdevice', uuid='uuid:a-tv')))
+            self.assertFalse(cam.match(CAMERA, self.headers(nt='upnp:rootdevice')))  # not yet known as Canon
+            self.assertTrue(cam.match(CAMERA, self.headers()))
+            self.assertEqual((cam.ip, cam.uuid), (CAMERA, UUID[5:]))
+            again = watch.CameraAddress.load(tmp)
+            self.assertEqual((again.ip, again.uuid), (CAMERA, UUID[5:]))
+            self.assertTrue(again.match(CAMERA, self.headers(nt='upnp:rootdevice')))
+            self.assertFalse(any(UUID[5:] in line for line in logs))
+
+    def test_known_camera_is_followed_to_a_new_address_and_others_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = []
+            cam = watch.CameraAddress(CAMERA, UUID[5:], os.path.join(tmp, 'camera.json'), logs.append)
+            self.assertFalse(cam.match(CAMERA, self.headers(uuid='uuid:another-camera')))
+            self.assertTrue(cam.match('192.0.2.77', self.headers(nt='upnp:rootdevice')))
+            self.assertEqual(cam.ip, '192.0.2.77')
+            self.assertEqual(logs, ['Camera is now at 192.0.2.77'])
+            self.assertEqual(watch.CameraAddress.load(tmp).ip, '192.0.2.77')
+
+    def test_explicit_ip_learns_the_uuid_then_follows_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cam = watch.CameraAddress.load(tmp, ip=CAMERA)
+            self.assertFalse(cam.match(OTHER, self.headers(uuid='uuid:another-camera')))
+            self.assertTrue(cam.match(CAMERA, self.headers(nt='upnp:rootdevice')))
+            self.assertIsNone(cam.uuid)                 # only the Canon service line teaches the uuid
+            self.assertTrue(cam.match(CAMERA, self.headers()))
+            self.assertEqual(cam.uuid, UUID[5:])
+            self.assertTrue(cam.match('192.0.2.77', self.headers()))
+            self.assertEqual(cam.ip, '192.0.2.77')
+
+    def test_invalid_camera_file_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'camera.json').write_text('[1, 2]')
+            with self.assertRaises(ValueError):
+                watch.CameraAddress.load(tmp)
+
+    def test_watcher_without_address_waits_for_the_first_wake(self):
+        script = Script([(1, p) for p in wake(54911)] + [(5, p) for p in wake(54911, ip='192.0.2.77')])
+        synced_at = []
+        cam = watch.CameraAddress()
+        w = watch.Watcher(cam, lambda: synced_at.append((script.now, cam.ip)) or True, lambda: None,
+                          script.recv, clock=script.clock, sleep=script.sleep, log=lambda m: None,
+                          reannounce=0)
+        with self.assertRaises(Done):
+            w.run()
+        self.assertEqual([ip for _, ip in synced_at], [CAMERA, '192.0.2.77'])   # no startup attempt
