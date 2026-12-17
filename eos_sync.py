@@ -37,6 +37,12 @@ IDENTITY_FILE = 'identity.json'
 DISCOVER_TIMEOUT = 180   # seconds a one-shot run waits for the camera to announce itself
 STATE_FILE = 'state.sqlite3'
 IO_TIMEOUT = 60   # seconds without data before a session counts as lost (camera out of range)
+# Watch mode keeps the session open after a sync while the camera is in use: new shots
+# appear in GetObjectHandles within one poll (EOS 80D, 2026-12-17). Polling keeps the
+# camera awake, so the session closes after FOLLOW_QUIET seconds without a new shot.
+FOLLOW_INTERVAL = 5.0
+FOLLOW_QUIET = 60.0
+FOLLOW_IO_TIMEOUT = 10   # an idle camera that went off or out of range is noticed this fast
 
 
 def fsync_dir(path):
@@ -322,6 +328,112 @@ def _full_scan_due(catalog):
         return True
 
 
+def fetch(camera, catalog, args, st, storage, handle, info, min_free):
+    """Download one original into staging. Returns 'downloaded', 'present' or 'low_disk'."""
+    name, size, parent, date = info
+    key = (storage, parent, name, size, date)
+    # Folder identity prevents collisions when Canon wraps filenames.
+    date_key = ''.join(c for c in date[:8] if c.isascii() and c.isalnum()) or 'undated'
+    folder = args.output / f'{storage:08x}-{parent:08x}' / date_key
+    folder.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(folder).free - size < min_free:
+        return 'low_disk'
+    print(f'Downloading {name}: {size / 1048576:.2f} MiB', flush=True)
+    start = time.monotonic()
+    previous = st.snapshot()['camera']['state']
+    st.update('camera', state='downloading')
+    st.transfer_start(name, size)
+    try:
+        catalog.downloading(key)
+        partial, sha256, sha1 = download(camera, handle, size, folder / name, st.transfer_progress)
+        path, created = publish(partial, folder / name, sha256)
+        catalog.staged(key, path.resolve(), sha256, sha1)
+    except BaseException as exc:
+        catalog.failed(key, 'interrupted' if isinstance(exc, KeyboardInterrupt)
+                       else f'{type(exc).__name__}: {exc}')
+        st.event(f'Download of {name} stopped; it is retried on the next session')
+        raise
+    finally:
+        st.transfer_end()
+        st.update('camera', state=previous)
+    elapsed = time.monotonic() - start
+    if not created:
+        print(f'Already present (identical content): {path}', flush=True)
+        return 'present'
+    if path.name != name:
+        print(f'WARNING: a different file already exists at {folder / name}; '
+              f'saved this original as {path.name}', flush=True)
+    print(f'Saved {path} ({elapsed:.1f}s, {size / 1048576 / max(elapsed, .001):.2f} MiB/s)', flush=True)
+    st.event(f'Downloaded {name} ({size / 1048576:.1f} MiB)')
+    return 'downloaded'
+
+
+def wanted(name, size, args):
+    """A media file of a kind this run downloads (videos always; photos per --photo-format)."""
+    if not name or not size:
+        return False
+    suffix = Path(name).suffix.lower()
+    if suffix not in MEDIA or suffix not in PHOTO_FORMATS[args.photo_format]:
+        return False
+    if '/' in name or '\\' in name or name in ('.', '..'):
+        raise ValueError('Unsafe camera filename')
+    return True
+
+
+def follow(camera, catalog, args, st, seen, after_new, min_free, clock=None, sleep=None):
+    """Keep the open session while the camera is in use and copy each new shot.
+
+    seen: {storage: set of handles} from the sync. Every FOLLOW_INTERVAL seconds the
+    handle list is read again (GetStorageIDs, GetObjectHandles); new handles are
+    inspected and downloaded, then after_new() runs (the upload pass). Returns after
+    FOLLOW_QUIET seconds without a new shot. If handles disappear (files deleted, card
+    changed) it returns at once, leaving that to the next full sync. A camera that goes
+    off or out of range raises (socket timeout after FOLLOW_IO_TIMEOUT).
+    Returns (number downloaded, low_disk).
+    """
+    clock, sleep = clock or time.monotonic, sleep or time.sleep
+    camera.cmd.settimeout(FOLLOW_IO_TIMEOUT)
+    st.update('camera', state='watching')
+    st.event('Watching for new photos while the camera is on')
+    quiet_until, total = clock() + FOLLOW_QUIET, 0
+    while clock() < quiet_until:
+        sleep(FOLLOW_INTERVAL)
+        new = []
+        for storage in uints(camera.op(0x1004)):
+            handles = set(uints(camera.op(0x1007, storage, 0, 0)))
+            before = seen.get(storage)
+            if before is None or before - handles:
+                print('The card changed while connected; the next session checks it fully', flush=True)
+                return total, False
+            new += [(storage, h) for h in sorted(handles - before)]
+            seen[storage] = handles
+        if not new:
+            continue
+        quiet_until = clock() + FOLLOW_QUIET
+        got = 0
+        for storage, handle in new:
+            info = metadata(camera.op(0x1008, handle))
+            catalog.save_handles(storage, seen[storage], {handle: info})
+            name, size, parent, date = info
+            if not wanted(name, size, args):
+                continue
+            row = catalog.get((storage, parent, name, size, date))
+            if row is not None and row['state'] in ('staged', 'skipped'):
+                continue
+            result = fetch(camera, catalog, args, st, storage, handle, info, min_free)
+            if result == 'low_disk':
+                return total + got, True
+            got += result == 'downloaded'
+        if got:
+            total += got
+            st.update('session', downloaded=st.snapshot()['session']['downloaded'] + got)
+            st.event(f'Copied {got} new file{"s" if got != 1 else ""} from the camera', summary=True)
+            after_new()
+            st.update('camera', state='watching')
+    print(f'No new photos for {FOLLOW_QUIET:.0f} s; closing the session so the camera can sleep', flush=True)
+    return total, False
+
+
 def sync(args):
     st = getattr(args, 'status', None) or status_mod.Status()
     camera = Camera(args.ip, args.guid, args.name)
@@ -331,6 +443,7 @@ def sync(args):
     success = low_disk = False
     downloaded = skipped = scanned = inspected = cache_hits = media = objects = 0
     marked = []                    # media on the card at setup, recorded as skipped
+    seen = {}                      # storage -> handles listed in this session
     matched = False
     cache_failed = False           # a cached handle described a different object
     try:
@@ -361,6 +474,7 @@ def sync(args):
             cache = catalog.cached_handles(storage) if use_cache else {}
             known, reset = {}, not use_cache
             present = set(all_handles)
+            seen[storage] = present
             if any(h not in present for h in cache):
                 # Deleted in the camera, or a different card: renumbering is possible either way.
                 print('Objects known from earlier sessions are gone (card changed or files deleted); '
@@ -440,43 +554,14 @@ def sync(args):
                             print(f'Already downloaded: {row["path"]}', flush=True)
                             break
                         continue
-                    # Folder identity prevents collisions when Canon wraps filenames.
-                    date_key = ''.join(c for c in date[:8] if c.isascii() and c.isalnum()) or 'undated'
-                    folder = args.output / f'{storage:08x}-{parent:08x}' / date_key
-                    folder.mkdir(parents=True, exist_ok=True)
-                    if shutil.disk_usage(folder).free - size < min_free:
+                    result = fetch(camera, catalog, args, st, storage, handle, info, min_free)
+                    if result == 'low_disk':
                         low_disk = True
                         break
-                    print(f'Downloading {name}: {size / 1048576:.2f} MiB', flush=True)
-                    start = time.monotonic()
-                    st.update('camera', state='downloading')
-                    st.transfer_start(name, size)
-                    try:
-                        catalog.downloading(key)
-                        partial, sha256, sha1 = download(camera, handle, size, folder / name,
-                                                         st.transfer_progress)
-                        path, created = publish(partial, folder / name, sha256)
-                        catalog.staged(key, path.resolve(), sha256, sha1)
-                    except BaseException as exc:
-                        catalog.failed(key, 'interrupted' if isinstance(exc, KeyboardInterrupt)
-                                       else f'{type(exc).__name__}: {exc}')
-                        st.event(f'Download of {name} stopped; it is retried on the next session')
-                        raise
-                    finally:
-                        st.transfer_end()
-                        st.update('camera', state='scanning')
-                    elapsed = time.monotonic() - start
-                    if not created:
-                        print(f'Already present (identical content): {path}', flush=True)
-                        skipped += 1
-                    else:
-                        if path.name != name:
-                            print(f'WARNING: a different file already exists at {folder / name}; '
-                                  f'saved this original as {path.name}', flush=True)
-                        print(f'Saved {path} ({elapsed:.1f}s, '
-                              f'{size / 1048576 / max(elapsed, .001):.2f} MiB/s)', flush=True)
+                    if result == 'downloaded':
                         downloaded += 1
-                        st.event(f'Downloaded {name} ({size / 1048576:.1f} MiB)')
+                    else:
+                        skipped += 1
                     st.update('session', downloaded=downloaded, present=skipped)
                     if args.file:
                         break
@@ -508,6 +593,16 @@ def sync(args):
               f'earlier sessions), {downloaded} downloaded, {skipped} already present'
               + (f', {len(marked)} already on the card at setup (not downloaded)' if baseline else ''),
               flush=True)
+        after_new = getattr(args, 'follow', None)
+        if after_new is not None and catalog is not None and not (args.list or args.file or low_disk):
+            try:
+                low_disk = follow(camera, catalog, args, st, seen, after_new, min_free,
+                                  getattr(args, 'follow_clock', None), getattr(args, 'follow_sleep', None))[1]
+            except (OSError, ValueError, RuntimeError, struct.error) as exc:
+                # Switched off or out of range while we watched: normal, not a failed sync.
+                print(f'Camera stopped answering ({exc}); session ended', flush=True)
+                st.event('The camera went off or out of range; the session ended')
+                success = False      # no CloseSession: it would wait for a timeout
     finally:
         try:
             camera.close(graceful=success)
@@ -717,7 +812,6 @@ def count_pass(args):
         ok = True
     finally:
         camera.close(graceful=ok)
-        print('SESSION CLOSED', flush=True)
     st.update('card', objects=objects, media=None, complete=True, as_of=time.time())
     st.event(f'Camera connected: {objects:,} files and folders on the card. Choose on the setup '
              'page what to do with them.', summary=True)
@@ -915,6 +1009,8 @@ def run_watch(args):
             print(f'FAILED: {exc}', file=sys.stderr, flush=True)
             sys.exit(1)
         st.update('camera', ip=camera.ip)
+
+        args.follow = lambda: upload_pass(args)   # keep watching while the camera is in use
 
         def sync_camera():
             args.ip = camera.ip

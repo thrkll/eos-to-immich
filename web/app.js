@@ -13,6 +13,7 @@ const CAMERA_STATES = {
   scanning: 'Session open: reading the card',
   downloading: 'Session open: downloading',
   idle: 'Session finished',
+  watching: 'Connected: copying new photos as they are taken',
   cooldown: 'Waiting to retry',
   error: 'Last session failed',
   missed: 'Was on Wi-Fi, but the connection failed',
@@ -105,6 +106,10 @@ function overview(st) {
   if (cam.state === 'scanning') {
     return {tone: 'busy', title: 'Checking the camera for new photos…', line: 'Keep the camera on until this finishes'};
   }
+  if (cam.state === 'watching') {
+    return {tone: 'ok', title: 'Connected: new photos are copied as you take them',
+            line: im.enabled ? 'Each photo appears in Immich a few seconds after you take it' : ''};
+  }
   if (cam.state === 'cooldown') {
     const wait = cam.next_attempt ? Math.max(0, Math.round(cam.next_attempt - now)) : null;
     return {tone: 'busy', title: 'The camera did not answer, trying again…',
@@ -150,6 +155,7 @@ function presence(st) {
   if (cam.state === 'cooldown') return {dot: 'busy', label: 'Camera on Wi-Fi, retrying the connection', extra: '', hint: ''};
   if (cam.state === 'scanning') return {dot: 'busy', label: 'Connected, checking for new photos', extra: '', hint: ''};
   if (cam.state === 'downloading') return {dot: 'busy', label: 'Connected, copying photos', extra: '', hint: ''};
+  if (cam.state === 'watching') return {dot: 'on', label: 'Connected, watching for new photos', extra: '', hint: ''};
   const synced = cam.last_success ? 'last synced ' + since(cam.last_success, now) : '';
   if (cam.state === 'missed') {
     return {dot: 'off', label: 'Could not connect to the camera', extra: synced, hint: ''};

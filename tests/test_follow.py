@@ -1,0 +1,119 @@
+"""Simulated tests: keeping the session open after a watch-mode sync (fake camera, fake clock)."""
+import os
+import sys
+import unittest
+from unittest import mock
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import eos_sync  # noqa: E402
+import status  # noqa: E402
+from fake_camera import FMT_CR2, FakeCamera, Obj  # noqa: E402
+from test_eos_sync import CameraTestCase, sample_objects  # noqa: E402
+
+
+class Clock:
+    """Fake monotonic clock; sleep() advances it and runs scheduled camera changes."""
+
+    def __init__(self, changes=None):
+        self.now = 0.0
+        self.changes = dict(changes or {})   # poll number -> callable
+        self.polls = 0
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.polls += 1
+        change = self.changes.pop(self.polls, None)
+        if change:
+            change()
+
+
+class FollowTests(CameraTestCase):
+    def follow_args(self, clock, **overrides):
+        uploads = []
+        args = self.args(status=status.Status(), follow=lambda: uploads.append(clock.now),
+                         follow_clock=clock.clock, follow_sleep=clock.sleep, **overrides)
+        return args, uploads
+
+    def run_follow(self, fake, clock):
+        args, uploads = self.follow_args(clock)
+        out = self.run_sync(fake, status=args.status, follow=args.follow,
+                            follow_clock=clock.clock, follow_sleep=clock.sleep)
+        return out, uploads
+
+    def test_new_shots_are_copied_while_the_camera_is_on_then_the_session_closes(self):
+        objects = sample_objects()
+        fake = FakeCamera(objects)
+        new_jpg, new_cr2 = os.urandom(2000), os.urandom(3000)
+
+        def shoot():
+            objects[0x20] = Obj('IMG_0003.JPG', new_jpg)
+            objects[0x21] = Obj('IMG_0003.CR2', new_cr2, fmt=FMT_CR2)
+        clock = Clock({3: shoot})
+        out, uploads = self.run_follow(fake, clock)
+        self.assert_read_only(fake)
+        saved = {p.name: p.read_bytes() for p in self.output.rglob('IMG_0003.*')}
+        self.assertEqual(saved, {'IMG_0003.JPG': new_jpg, 'IMG_0003.CR2': new_cr2})
+        self.assertEqual(uploads, [15.0])                       # uploaded right after the shot
+        # Closed after 60 quiet seconds counted from the shot, with a clean CloseSession.
+        self.assertEqual(clock.now, 15.0 + eos_sync.FOLLOW_QUIET)
+        self.assertEqual(fake.opcodes[-1], 0x1003)
+        self.assertIn('closing the session so the camera can sleep', out)
+
+    def test_nothing_new_closes_after_the_quiet_period(self):
+        fake = FakeCamera(sample_objects())
+        clock = Clock()
+        out, uploads = self.run_follow(fake, clock)
+        self.assertEqual(uploads, [])
+        self.assertEqual(clock.now, eos_sync.FOLLOW_QUIET)
+        self.assertEqual(fake.opcodes.count(0x1009), 3)         # only the first sync's downloads
+
+    def test_photo_format_applies_to_new_shots(self):
+        objects = sample_objects()
+        fake = FakeCamera(objects)
+
+        def shoot():
+            objects[0x20] = Obj('IMG_0003.JPG', os.urandom(100))
+            objects[0x21] = Obj('IMG_0003.CR2', os.urandom(100), fmt=FMT_CR2)
+        clock = Clock({1: shoot})
+        args, _ = self.follow_args(clock)
+        self.run_sync(fake, status=args.status, follow=args.follow, follow_clock=clock.clock,
+                      follow_sleep=clock.sleep, photo_format='raw')
+        self.assertEqual(sorted(p.name for p in self.output.rglob('IMG_0003.*')), ['IMG_0003.CR2'])
+
+    def test_deleted_files_end_following(self):
+        objects = sample_objects()
+        fake = FakeCamera(objects)
+        clock = Clock({2: lambda: objects.pop(0x11)})
+        out, uploads = self.run_follow(fake, clock)
+        self.assertIn('card changed', out)
+        self.assertEqual(clock.now, 2 * eos_sync.FOLLOW_INTERVAL)
+
+    def test_camera_switched_off_while_watching_is_not_a_failure(self):
+        objects = sample_objects()
+        clock = Clock()
+        # The first GetStorageIDs (sync) must work; fail only the follow-up ones.
+        calls = {'n': 0}
+        real_op = eos_sync.Camera.op
+
+        def op(camera, opcode, *params, **kw):
+            if opcode == 0x1004:
+                calls['n'] += 1
+                if calls['n'] > 1:
+                    raise TimeoutError('timed out')
+            return real_op(camera, opcode, *params, **kw)
+        fake = FakeCamera(objects)
+        with mock.patch.object(eos_sync.Camera, 'op', op):
+            out, uploads = self.run_follow(fake, clock)
+        self.assertIn('Camera stopped answering', out)
+        self.assertEqual(len(list(self.output.rglob('*.*'))), 3)   # the sync's files are kept
+        self.assertNotIn(0x1003, fake.opcodes)                  # no CloseSession to a gone camera
+
+
+if __name__ == '__main__':
+    unittest.main()
