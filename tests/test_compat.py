@@ -1,0 +1,131 @@
+"""Compatibility helpers: camera name, Device Busy retry, HEIF, file-type counts,
+announced services and the compatibility report. Simulated peers only."""
+import contextlib
+import io
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import compat  # noqa: E402
+import eos_sync  # noqa: E402
+import status  # noqa: E402
+import watch  # noqa: E402
+from fake_camera import FMT_UNDEFINED, FakeCamera, Obj, ptp_name  # noqa: E402
+from test_eos_sync import CameraTestCase, sample_objects  # noqa: E402
+
+
+class CameraNameTests(unittest.TestCase):
+    def test_name_is_read_from_init_ack(self):
+        body = (7).to_bytes(4, 'little') + bytes(16) + ptp_name('Canon EOS 80D') + (0x10000).to_bytes(4, 'little')
+        self.assertEqual(eos_sync.ack_name(body), 'Canon EOS 80D')
+
+    def test_missing_name_is_none(self):
+        self.assertIsNone(eos_sync.ack_name(bytes(20)))
+        self.assertIsNone(eos_sync.ack_name(bytes(24)))
+
+
+class SessionTests(CameraTestCase):
+    def test_camera_name_and_file_types_are_recorded(self):
+        objects = sample_objects()
+        objects[0x15] = Obj('IMG_0003.HIF', os.urandom(2000))
+        objects[0x16] = Obj('MVI_0004.CRM', os.urandom(500), fmt=FMT_UNDEFINED)
+        st = status.Status()
+        self.run_sync(FakeCamera(objects), status=st)
+        self.assertIn('Connected to "FakeEOS"', self.stdout)
+        self.assertIn('Not copied (file type not supported): 1 .crm, 1 .txt', self.stdout)
+        self.assertIn('IMG_0003.HIF', ''.join(self.files()))       # HEIF is copied with JPEG
+        snap = st.snapshot()
+        self.assertEqual(snap['camera']['model'], 'FakeEOS')
+        self.assertEqual(snap['card']['other'], {'.crm': 1, '.txt': 1})
+        data = compat.load(self.data)
+        self.assertEqual(data['camera_name'], 'FakeEOS')
+        self.assertEqual(data['last_session'], 'ok')
+        self.assertEqual(data['extensions']['.hif'], 1)
+        report = compat.report(self.data)
+        self.assertIn('FakeEOS', report)
+        self.assertNotIn('127.0.0.1', report)
+        self.assertNotIn(eos_sync.uuid.UUID(self.args().guid).hex, report.replace('-', ''))
+
+    def test_device_busy_on_open_session_is_retried(self):
+        fake = FakeCamera(sample_objects())
+        fake.busy = 2
+        waits = []
+        real_init = eos_sync.Camera.__init__
+
+        def init(camera, *a, **kw):
+            real_init(camera, *a, sleep=waits.append)
+        with mock.patch.object(eos_sync.Camera, '__init__', init):
+            self.run_sync(fake)
+        self.assertEqual(waits, [2, 4])
+        self.assertEqual([op for op in fake.opcodes if op == 0x1002], [0x1002] * 3)
+
+    def test_device_busy_gives_up_after_bounded_retries(self):
+        fake = FakeCamera(sample_objects())
+        fake.busy = 10
+        waits = []
+        real_init = eos_sync.Camera.__init__
+
+        def init(camera, *a, **kw):
+            real_init(camera, *a, sleep=waits.append)
+        with mock.patch.object(eos_sync.Camera, '__init__', init), \
+                self.assertRaisesRegex(RuntimeError, '0x2019'):
+            self.run_sync(fake)
+        self.assertEqual(waits, list(eos_sync.BUSY_RETRIES))
+        self.assertEqual(compat.load(self.data)['last_session'], 'failed')
+
+    def test_list_mode_records_nothing(self):
+        self.run_sync(FakeCamera(sample_objects()), list=True)
+        self.assertFalse(self.data.exists())
+
+
+def notify(nt, uuid='cam-uuid', nts='ssdp:alive'):
+    return (f'NOTIFY * HTTP/1.1\r\nNT: {nt}\r\nNTS: {nts}\r\nUSN: uuid:{uuid}::{nt}\r\n\r\n').encode()
+
+
+class ServiceTests(unittest.TestCase):
+    def test_canon_services_of_our_camera_are_noted_once(self):
+        noted = []
+        st = status.Status()
+        camera = watch.CameraAddress('10.0.0.5', 'cam-uuid')
+        packets = [notify('urn:schemas-canon-com:service:ICPO-SmartPhoneEOSSystemService:1'),
+                   notify('urn:schemas-canon-com:service:ICPO-CameraConnectedMobileService:1'),
+                   notify('urn:schemas-canon-com:service:ICPO-SmartPhoneEOSSystemService:1'),
+                   notify('upnp:rootdevice'),
+                   notify('urn:schemas-canon-com:service:Other:1', uuid='someone-else')]
+        queue = [(p, ('10.0.0.5', 1900)) for p in packets]
+        w = watch.Watcher(camera, lambda: True, lambda: True, lambda t: queue.pop(0) if queue else None,
+                          clock=lambda: 0.0, sleep=lambda s: None, log=lambda m: None, status=st,
+                          on_services=noted.append, settle=0, cooldown=0)
+        w.handle_wake = lambda attempts: None
+        for _ in packets:
+            w.poll(0)
+        self.assertEqual(noted, [['ICPO-SmartPhoneEOSSystemService:1'],
+                                 ['ICPO-CameraConnectedMobileService:1', 'ICPO-SmartPhoneEOSSystemService:1']])
+        self.assertEqual(st.snapshot()['camera']['services'], noted[-1])
+
+    def test_other_service_alone_does_not_adopt_a_camera(self):
+        camera = watch.CameraAddress()
+        nt = 'urn:schemas-canon-com:service:ICPO-CameraConnectedMobileService:1'
+        self.assertFalse(camera.match('10.0.0.5', watch.notify_headers(notify(nt))))
+
+
+class ReportTests(unittest.TestCase):
+    def test_report_without_data_explains(self):
+        with mock.patch.object(compat, 'load', return_value={}):
+            self.assertIn('No camera session recorded', compat.report('/nonexistent'))
+
+    def test_cli_prints_report(self):
+        out = io.StringIO()
+        with mock.patch.object(sys, 'argv', ['eos_sync.py', '--compat-report', '--data-dir', '/nonexistent']), \
+                contextlib.redirect_stdout(out):
+            eos_sync.main()
+        self.assertIn('No camera session recorded', out.getvalue())
+
+
+if __name__ == '__main__':
+    unittest.main()

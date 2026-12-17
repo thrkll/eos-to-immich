@@ -15,8 +15,10 @@ import struct
 import sys
 import time
 import uuid
+from collections import Counter
 from pathlib import Path
 
+import compat
 import config
 import dashboard
 import mdns
@@ -28,7 +30,7 @@ from catalog import Catalog
 
 NAME = 'EOS-Immich'
 OK = 0x2001
-JPEG = {'.jpg', '.jpeg'}
+JPEG = {'.jpg', '.jpeg', '.hif', '.heif', '.heic'}   # 'jpeg' also covers HEIF (newer bodies)
 RAW = {'.cr2', '.cr3'}
 VIDEO = {'.mp4', '.mov'}
 MEDIA = JPEG | RAW | VIDEO
@@ -145,9 +147,28 @@ def small_packet(sock):
     return kind, read_exact(sock, size)
 
 
+BUSY = 0x2019            # PTP Device Busy
+BUSY_RETRIES = (2, 4, 8) # seconds; some bodies (2000D in community reports) are busy right after connecting
+
+
+class PTPError(RuntimeError):
+    def __init__(self, opcode, code):
+        super().__init__(f'PTP 0x{opcode:04X}: response 0x{code:04X}')
+        self.opcode, self.code = opcode, code
+
+
+def ack_name(body):
+    """The name the camera gives itself in its Init Command Ack (after connection number and GUID)."""
+    raw = body[20:]
+    end = next((i for i in range(0, len(raw) - 1, 2) if raw[i:i + 2] == b'\0\0'), len(raw) - len(raw) % 2)
+    return raw[:end].decode('utf-16le', 'replace').strip() or None
+
+
 class Camera:
-    def __init__(self, host, guid, name):
+    def __init__(self, host, guid, name, sleep=time.sleep):
         self.host, self.guid, self.name = host, guid, name
+        self.sleep = sleep
+        self.camera_name = None
         self.cmd = self.evt = None
         self.tx = 0
         self.opened = False
@@ -160,13 +181,22 @@ class Camera:
         kind, body = small_packet(self.cmd)
         if kind != 2:
             raise ConnectionError(f'Command channel rejected: packet {kind}, {body.hex()}')
+        self.camera_name = ack_name(body)
         self.evt = socket.create_connection((self.host, 15740), timeout=5)
         self.evt.settimeout(15)
         send(self.evt, 3, body[:4])
         kind, _ = small_packet(self.evt)
         if kind != 4:
             raise ConnectionError(f'Event channel rejected: packet {kind}')
-        self.op(0x1002, 1)
+        for wait in BUSY_RETRIES + (None,):
+            try:
+                self.op(0x1002, 1)
+                break
+            except PTPError as exc:
+                if exc.code != BUSY or wait is None:
+                    raise
+                print(f'Camera busy; opening the session again in {wait} s', flush=True)
+                self.sleep(wait)
         self.opened = True
         print('SESSION OPEN', flush=True)
 
@@ -207,7 +237,7 @@ class Camera:
                 if packet_tx != tx:
                     raise ValueError('Response transaction mismatch')
                 if code != OK:
-                    raise RuntimeError(f'PTP 0x{opcode:04X}: response 0x{code:04X}')
+                    raise PTPError(opcode, code)
                 if expected is not None and expected != 0xFFFFFFFFFFFFFFFF and total != expected:
                     raise ValueError(f'Data length mismatch: {total} != {expected}')
                 return data.getvalue() if sink is None else total
@@ -457,12 +487,14 @@ def sync(args):
     catalog = None if args.list else Catalog(Path(args.data_dir) / STATE_FILE)
     backlog = getattr(args, 'backlog', None)
     min_free = int(args.min_free_gb * 1024 ** 3)
-    success = low_disk = False
+    success = low_disk = completed = False
     downloaded = skipped = scanned = inspected = cache_hits = media = objects = 0
     marked = []                    # media on the card at setup, recorded as skipped
     seen = {}                      # storage -> handles listed in this session
     matched = False
     cache_failed = False           # a cached handle described a different object
+    types = Counter()              # file extensions seen this session (compatibility report)
+    error = None
     try:
         if catalog is not None and backlog_choice_needed(catalog, args):
             raise ValueError(BACKLOG_HELP)
@@ -472,7 +504,9 @@ def sync(args):
         st.update('camera', state='connecting', last_session=time.time())
         st.replace('session', {'downloaded': 0, 'present': 0})
         camera.connect()
-        st.update('camera', state='scanning')
+        if camera.camera_name:
+            print(f'Connected to "{camera.camera_name}"', flush=True)
+        st.update('camera', state='scanning', model=camera.camera_name)
 
         def inspect(handle):
             nonlocal inspected
@@ -553,8 +587,10 @@ def sync(args):
                                 continue
                         break
                     cache_hits += from_cache
-                    if name and size and Path(name).suffix.lower() in MEDIA:
-                        media += 1
+                    if name and size:
+                        suffix = Path(name).suffix.lower()
+                        types[suffix or '(none)'] += 1
+                        media += suffix in MEDIA
                     if action is None or action == 'ignore':
                         continue
                     matched = True
@@ -591,11 +627,15 @@ def sync(args):
                 break
         if args.file and not matched:
             print('Requested file not found in inspected objects.', flush=True)
-        success = True
+        success = completed = True
         whole_card = not (args.limit or args.file or low_disk)
         if not args.file:
+            other = {k: v for k, v in types.items() if k not in MEDIA}
             st.replace('card', {'objects': objects, 'media': media, 'complete': whole_card,
-                                'as_of': time.time()})
+                                'as_of': time.time(), 'other': other})
+            if other:
+                print('Not copied (file type not supported): '
+                      + ', '.join(f'{v} {k}' for k, v in sorted(other.items())), flush=True)
         if catalog is not None:
             if cache_failed:
                 catalog.set_meta('full_scan', None)  # next session inspects everything
@@ -622,7 +662,16 @@ def sync(args):
                 print(f'Camera stopped answering ({exc}); session ended', flush=True)
                 st.event('The camera went off or out of range; the session ended')
                 success = False      # no CloseSession: it would wait for a timeout
+    except BaseException as exc:
+        error = f'{type(exc).__name__}: {exc}'
+        raise
     finally:
+        fields = {'camera_name': camera.camera_name,
+                  'last_session': 'ok' if completed else 'failed', 'last_error': error}
+        if types and not (args.limit or args.file):
+            fields['extensions'] = dict(types)
+        if not args.list and (camera.camera_name or error or completed):
+            compat.record(args.data_dir, **fields)
         try:
             camera.close(graceful=success)
         finally:
@@ -681,6 +730,9 @@ def _main():
     parser.add_argument('--limit', type=int, default=0, help='Inspect at most N handles per storage; 0 = all')
     parser.add_argument('--file', help='Download only a given filename')
     parser.add_argument('--list', action='store_true', help='List metadata without downloading')
+    parser.add_argument('--compat-report', action='store_true',
+                        help='Print what the camera reported in the last session (model name, '
+                             'announced services, file types) for a compatibility report, and exit')
     parser.add_argument('--photo-format', choices=sorted(PHOTO_FORMATS), default='both',
                         help='Which photos to download: JPEG, RAW (CR2/CR3) or both (default); '
                              'videos are always included')
@@ -734,6 +786,9 @@ def _main():
     parser.set_defaults(**saved)
     args = parser.parse_args()
     args.explicit = config.explicit_options(parser)
+    if args.compat_report:
+        print(compat.report(args.data_dir), flush=True)
+        return
     if args.limit < 0:
         parser.error('--limit must be nonnegative')
     if args.min_free_gb < 0:
@@ -1076,7 +1131,8 @@ def run_watch(args):
         sock = watch.open_listener()
         try:
             watcher = watch.Watcher(camera, sync_camera, lambda: upload_pass(args), watch.receiver(sock),
-                                    log=log, status=st)
+                                    log=log, status=st,
+                                    on_services=lambda names: compat.record(args.data_dir, services=names))
             watcher_box.append(watcher)
             watcher.run()
         finally:

@@ -21,9 +21,10 @@ def _initial():
         # network). The camera's power state itself is not observable.
         'camera': {'ip': None, 'state': 'unknown', 'last_seen': None, 'last_alive': None,
                    'last_byebye': None, 'last_wake': None, 'last_session': None,
-                   'last_success': None, 'last_error': None, 'next_attempt': None},
+                   'last_success': None, 'last_error': None, 'next_attempt': None,
+                   'model': None, 'services': []},
         # Counts from the last finished scan; 'complete' is False for --limit or a stopped scan.
-        'card': {'objects': None, 'media': None, 'complete': False, 'as_of': None},
+        'card': {'objects': None, 'media': None, 'complete': False, 'as_of': None, 'other': {}},
         'transfer': None,
         'session': {'downloaded': 0, 'present': 0},
         # Totals from the local catalog, refreshed by the worker after each pass.

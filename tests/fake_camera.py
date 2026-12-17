@@ -10,6 +10,7 @@ import threading
 OK = 0x2001
 GENERAL_ERROR = 0x2002
 NOT_SUPPORTED = 0x2005
+DEVICE_BUSY = 0x2019
 FMT_JPEG, FMT_CR2, FMT_DIR, FMT_UNDEFINED = 0x3801, 0xB103, 0x3001, 0x3000
 READ_ONLY_OPS = {0x1002, 0x1003, 0x1004, 0x1007, 0x1008, 0x1009}
 
@@ -47,6 +48,7 @@ class FakeCamera:
         self.objects, self.storage = objects, storage
         self.faults = faults or {}  # (opcode, handle-or-None) -> fault name
         self.reject = reject
+        self.busy = 0           # OpenSession answers Device Busy this many times first
         self.init_command = self.init_event = None
         self.ops = []           # (opcode, tx, params)
         self.raw_ops = []       # complete operation request packets
@@ -138,6 +140,10 @@ class FakeCamera:
             self.probe_replies.append(kind)
         if fault == 'error':
             cmd.sendall(pack(7, struct.pack('<HI', GENERAL_ERROR, tx)))
+            return True
+        if opcode == 0x1002 and self.busy:
+            self.busy -= 1
+            cmd.sendall(pack(7, struct.pack('<HI', DEVICE_BUSY, tx)))
             return True
         if opcode in (0x1002, 0x1003):
             cmd.sendall(pack(7, struct.pack('<HI', OK, tx)))

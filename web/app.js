@@ -290,10 +290,14 @@ function render(st) {
   set('camera-success', ago(cam.last_success, now));
   set('camera-next', cam.next_attempt ? 'in ' + Math.max(0, Math.round(cam.next_attempt - now)) + ' s' : '–');
   set('camera-error', cam.last_error || 'none');
+  set('camera-model', cam.model || '–');
+  set('camera-services', (cam.services || []).join(', ') || '–');
   const card = st.card;
   const partial = card.as_of !== null && !card.complete ? ' (partial scan)' : '';
   set('card-objects', count(card.objects) + partial);
   set('card-media', count(card.media) + partial);
+  const other = Object.entries(card.other || {}).map(function (e) { return e[1] + ' ' + e[0]; });
+  set('card-other', card.as_of === null ? '–' : (other.join(', ') || 'none'));
   set('card-asof', card.as_of === null ? 'not yet' : ago(card.as_of, now));
   set('session-downloaded', count(st.session.downloaded));
   set('session-present', count(st.session.present));

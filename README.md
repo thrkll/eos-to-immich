@@ -22,9 +22,13 @@ Local-folder-only operation is retained as a useful fallback and test mode. File
 | Model | Status |
 |---|---|
 | Canon EOS 80D | Tested on physical hardware: pairing (including first-time pairing from Linux), reconnection after a power cycle, metadata enumeration, original JPEG, CR2 and MP4 transfer (MP4 up to 809 MiB), and operation with one-minute auto power-off. |
-| Other Canon EOS models | Untested; contributions and hardware reports welcome once the project is public. |
+| Other Canon EOS models | Untested. See below. |
 
-MOV downloads and files larger than 4 GiB are untested.
+MOV downloads, HEIF (`.HIF`) files and files larger than 4 GiB are untested.
+
+Other Canon cameras that can connect to a smartphone (Camera Connect) through a home Wi-Fi network may work, but none has been tested. Canon's manuals suggest that Wi-Fi models from the same period as the 80D (for example the 750D, 1300D and 5D Mark IV) use the same connection steps. Most later models, including EOS R bodies, offer the home-network route under "Switch network" or "Advanced connection". They may need changes here, and may not reconnect by themselves when they wake up. Some models (EOS-1D X Mark III, EOS R3, PowerShot ZOOM) do not document a home-network smartphone connection at all.
+
+If you try another model, run `python3 eos_sync.py --compat-report` (or `docker exec <container> python3 eos_sync.py --compat-report --data-dir /data`) after a session. It prints the name the camera reports, the Canon services it announces on the network, the file types on its card and how the last session went, without addresses, identifiers or filenames. Please open an issue with that output, the firmware version and what happened: pairing, listing, downloading, and whether it reconnected after waking. The camera name is the one set on the camera, so edit it out if you renamed it. Files of a type that is not copied (such as Cinema RAW Light `.CRM`) are counted under Technical details on the page.
 
 ## Run the downloader
 

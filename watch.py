@@ -220,7 +220,7 @@ class Watcher:
 
     def __init__(self, camera, sync_camera, upload, recv, clock=time.monotonic,
                  sleep=time.sleep, log=None, settle=SETTLE, cooldown=COOLDOWN, attempts=ATTEMPTS,
-                 reannounce=REANNOUNCE, stale=STALE, status=None):
+                 reannounce=REANNOUNCE, stale=STALE, status=None, on_services=None):
         # camera: a CameraAddress, or a fixed IP address string.
         self.camera = camera if isinstance(camera, CameraAddress) else CameraAddress(camera)
         self.sync_camera, self.upload = sync_camera, upload
@@ -235,10 +235,25 @@ class Watcher:
         self.ready_at = 0.0         # no session before this monotonic time
         self.wakes = 0
         self.requested = threading.Event()   # set from the web page's thread: sync soon
+        # Canon service types our camera announces: recorded for compatibility reports only.
+        # Matching still requires the smartphone service; others are accepted only once tested.
+        self.services = set()
+        self.on_services = on_services
 
     def request(self):
         """Ask for a pass at the next opportunity (after settings change on the page)."""
         self.requested.set()
+
+    def _note_service(self, headers):
+        nt = headers.get('nt', '').strip()
+        if 'schemas-canon-com' not in nt.lower() or nt in self.services or len(self.services) >= 16:
+            return
+        self.services.add(nt)
+        names = sorted(n.rsplit(':service:', 1)[-1] for n in self.services)
+        if self.status is not None:
+            self.status.update('camera', services=names)
+        if self.on_services is not None:
+            self.on_services(names)
 
     def _wait_until(self, deadline):
         remaining = deadline - self.clock()
@@ -289,6 +304,7 @@ class Watcher:
         nts = (headers.get('nts') or '').lower() or None
         if nts is None:
             return False
+        self._note_service(headers)
         heard_at, self.heard_at = self.heard_at, self.clock()
         if self.status is not None and nts in ('ssdp:alive', 'ssdp:byebye'):
             # Presence only; a missed wake stays visible until the next session.

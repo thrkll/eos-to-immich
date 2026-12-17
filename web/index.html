@@ -95,6 +95,7 @@
           <h3>Camera</h3>
           <dl class="kv">
             <dt>State</dt><dd id="camera-state">–</dd>
+            <dt>Name</dt><dd id="camera-model">–</dd>
             <dt>Address</dt><dd id="camera-ip">–</dd>
             <dt>Last announced itself</dt><dd id="camera-alive">–</dd>
             <dt>Last signed off</dt><dd id="camera-byebye">–</dd>
@@ -102,6 +103,7 @@
             <dt>Last successful session</dt><dd id="camera-success">–</dd>
             <dt>Next attempt</dt><dd id="camera-next">–</dd>
             <dt>Last error</dt><dd id="camera-error">–</dd>
+            <dt>Announces</dt><dd id="camera-services">–</dd>
           </dl>
         </section>
         <section>
@@ -109,6 +111,7 @@
           <dl class="kv">
             <dt>Objects</dt><dd id="card-objects">–</dd>
             <dt>Media files</dt><dd id="card-media">–</dd>
+            <dt>Not copied (file type)</dt><dd id="card-other">–</dd>
             <dt>Counted</dt><dd id="card-asof">–</dd>
             <dt>Copied last session</dt><dd id="session-downloaded">–</dd>
             <dt>Already saved last session</dt><dd id="session-present">–</dd>
@@ -210,7 +213,7 @@
             </fieldset>
             <fieldset class="group">
               <legend>Back up</legend>
-              <label class="opt"><input type="checkbox" name="include" value="jpeg" checked><span><b>JPEG photos</b></span></label>
+              <label class="opt"><input type="checkbox" name="include" value="jpeg" checked><span><b>JPEG photos</b><small>Also HEIF on cameras that shoot it.</small></span></label>
               <label class="opt"><input type="checkbox" name="include" value="raw" checked><span><b>RAW photos</b><small>With JPEG too, each shot appears twice in Immich.</small></span></label>
               <label class="opt"><input type="checkbox" name="include" value="video" checked><span><b>Videos</b></span></label>
             </fieldset>
@@ -234,7 +237,7 @@
 
     <h2 class="group-title">Back up</h2>
     <div class="list">
-      <label class="row"><span class="row-text"><b>JPEG photos</b></span><input type="checkbox" class="switch" data-include="jpeg"></label>
+      <label class="row"><span class="row-text"><b>JPEG photos</b><small>And HEIF</small></span><input type="checkbox" class="switch" data-include="jpeg"></label>
       <label class="row"><span class="row-text"><b>RAW photos</b><small>CR2 and CR3</small></span><input type="checkbox" class="switch" data-include="raw"></label>
       <label class="row"><span class="row-text"><b>Videos</b></span><input type="checkbox" class="switch" data-include="video"></label>
     </div>
