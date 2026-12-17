@@ -6,16 +6,41 @@ Automatic wireless backup from a Canon EOS camera to your self-hosted Immich lib
 
 No cables for routine transfers. No Canon software. No custom firmware. No third-party cloud service.
 
-> **Development status:** Hardware-tested camera downloader. Immich upload is implemented and verified with a small test set on a real Immich v3.4.2 server; an unreachable server, a wrong key, network loss and interruption mid-upload were also checked against that server. Automatic background synchronization (watch mode) is implemented and hardware-tested in short supervised runs on an EOS 80D; the web dashboard is planned, not implemented. This is not yet an install-and-forget release.
+> **Status:** early release, tested on one camera (Canon EOS 80D) with Immich v3.4.2. Setup from the browser, automatic copying while the camera is on, upload to Immich and freeing space after upload all work in supervised runs on that camera. Long unattended runs are not tested yet. Other cameras: see [Camera compatibility](#camera-compatibility).
 
-## How it will work
+## How it works
 
-1. Pair the camera once in smartphone Wi-Fi mode using the service's persistent identity.
-2. When the camera becomes reachable on your home network, download new originals to durable local staging storage.
-3. Verify and upload files to Immich using its supported API. Retry failures without losing originals.
-4. Close the camera session when finished. Check progress in a small browser-based status dashboard.
+You run EOS to Immich on a computer that stays on at home, on the same network as your camera: a home server, a NAS that runs Docker or a Raspberry Pi. You pair the camera with it once, the way you would pair a phone. After that:
 
-Local-folder-only operation is retained as a useful fallback and test mode. Files on the camera are never deleted or modified by this service.
+1. You come home and switch the camera on (or half-press the shutter button). The camera joins your Wi-Fi.
+2. EOS to Immich notices, connects and copies the new photos and videos, the original files. It also copies shots you take while the camera stays on, a few seconds after each one.
+3. It uploads them to Immich and, if you like, removes its own copy once Immich has the file.
+4. About a minute after your last shot it lets go, so the camera can switch itself off as usual.
+
+It only ever reads from the camera: nothing on the memory card is deleted or changed. Nothing goes through a cloud service. A web page on your network shows what is happening and holds the settings.
+
+## Quick start (Docker)
+
+You need: Docker on a Linux computer on your home network, an Immich server, and a Canon camera with Wi-Fi.
+
+```sh
+git clone https://github.com/thrkll/eos-to-immich.git
+cd eos-to-immich
+docker build -t eos-to-immich .
+mkdir -p data photos
+docker run -d --name eos-to-immich --restart unless-stopped --network host \
+  -v "$PWD/data:/data" -v "$PWD/photos:/downloads" eos-to-immich
+```
+
+Then open **http://eos-to-immich.local** on a phone or computer on the same network (or the server's address, such as http://192.168.1.20, if that name does not work on your network). The page walks you through three steps:
+
+1. **Connect to Immich.** Paste the address of your Immich server and an API key. The key needs only permission to upload (and three album permissions if you want an album per day); never permission to delete.
+2. **Connect the camera.** On the camera: Wi-Fi function → Connect to smartphone → add a device on your home Wi-Fi network. When the camera asks to connect to *EOS-Immich*, choose OK. Phones you have already paired are kept.
+3. **Choose what to back up:** only new photos or everything on the card; JPEG, RAW and videos; an album per day; and whether to free up space on the server after upload.
+
+That's it. Bookmark the page or add it to your home screen to check on it later. The page has no password: anyone on your home network can open it and change the settings.
+
+The container needs host networking: the camera announces itself with multicast, which a bridged container does not receive. It starts as root only to open port 80, then runs as the owner of the `data` folder. Photos land in `photos/` until Immich has them.
 
 ## Camera compatibility
 
@@ -30,9 +55,9 @@ Other Canon cameras that can connect to a smartphone (Camera Connect) through a 
 
 If you try another model, run `python3 eos_sync.py --compat-report` (or `docker exec <container> python3 eos_sync.py --compat-report --data-dir /data`) after a session. It prints the name the camera reports, the Canon services it announces on the network, the file types on its card and how the last session went, without addresses, identifiers or filenames. Please open an issue with that output, the firmware version and what happened: pairing, listing, downloading, and whether it reconnected after waking. The camera name is the one set on the camera, so edit it out if you renamed it. Files of a type that is not copied (such as Cinema RAW Light `.CRM`) are counted under Technical details on the page.
 
-## Run the downloader
+## Command line
 
-`eos_sync.py` needs Python 3.9+ and no third-party packages. It runs once by default; `--watch` keeps it running (see below).
+Everything the page does can also be done from the command line, without Docker. `eos_sync.py` needs Python 3.9+ and no third-party packages. It runs once by default; `--watch` keeps it running (see below).
 
 ### Pair the camera (first run)
 
@@ -181,34 +206,32 @@ Watch mode keeps running and syncs every time the camera's Wi-Fi comes on (switc
 - Ctrl-C or SIGTERM stops it cleanly with exit code 130, as in one-shot mode.
 - A first full scan reads every file's details on the card (about 2 minutes for 5,587 files on an EOS 80D); later wakes read only new files and a few spot checks (see [Later scans](#later-scans)). Watch mode needs the `--backlog` decision too. Shooting while a session is open worked normally on the 80D.
 
-### Status page (optional)
+### Web page (optional)
 
 ```sh
-python3 eos_sync.py --watch --output ./downloads --dashboard-port 8765
+python3 eos_sync.py --watch --dashboard-port 8765
 ```
 
-With `--dashboard-port`, watch mode also serves a read-only page at `http://127.0.0.1:8765/`. It answers one question in one sentence (for example "All photos are backed up", "Copying photos from the camera…" or "Can't upload to Immich"), shows whether the camera is on the Wi-Fi network with a coloured dot (green on Wi-Fi, yellow connecting or copying, red not on Wi-Fi or the connection failed, grey not seen yet) and when it last synced. eos_sync only sees the camera's network announcements, not its power switch: a camera that has just been switched on shows as not on Wi-Fi until it joins the network, its brief sign-off when it re-announces itself is ignored, and a camera not heard from for 3 minutes is shown as probably off. "Up to date" means a sync finished after the camera's last wake; otherwise the page says only that the photos copied so far are backed up. The page also shows a progress bar during transfers and lists recent activity in plain words. Counts, errors, free space and the full log are under Details. It refreshes every second while it is open in a visible tab. After you wake the camera, expect several seconds before it appears: the camera first rejoins Wi-Fi and announces itself, then eos_sync waits 3 seconds before connecting. The page only shows what the sync process last recorded: opening it never contacts the camera, the catalog or Immich, and it has no buttons. By default it listens on 127.0.0.1 only, so it can be opened on the computer running eos_sync, or from elsewhere through an SSH tunnel (`ssh -L 8765:127.0.0.1:8765 HOST`).
+With `--dashboard-port`, watch mode also serves the setup and status page at `http://127.0.0.1:8765/`. Until setup is finished it shows the three setup steps; then it shows whether your photos are backed up, the camera's state, recent activity, totals, questions and answers, and technical details, with the settings on a separate screen. Opening the page never contacts the camera: it shows what the sync process last recorded. Settings changed on the page are saved in `DATA_DIR/config.json`; options given on the command line take precedence and are shown as fixed.
 
-To open it from another device on your network, add `--dashboard-bind` with this computer's LAN address (one address; `0.0.0.0` is refused). The page then needs an access key: eos_sync creates one in `DATA_DIR/dashboard-key` and prints a link containing it at startup. Opening that link once stores the key in a browser cookie. Anyone with the key who can reach the address can view the page (it shows camera filenames), so use it only on a network you trust; delete the key file and restart to change the key. In Docker this works the same with host networking (see below).
-
-Checked once with the EOS 80D (2026-12-16): the page opened on a laptop over the LAN during a watch-mode session that downloaded and uploaded 19 files. The layout was then simplified (summary first, details collapsed); the simplified page is tested with simulated data only.
+By default the page is only reachable on the computer itself. Add `--dashboard-bind auto` (or a LAN address) to open it from other devices on the network; the page is then also announced as `eos-to-immich.local` (mDNS). There is no password: anyone on the network can open it and change the settings. It refuses requests for other host names and changes from other sites, and it never shows the Immich API key. With `--dashboard-port 80` the address needs no port; port 80 needs root, which eos_sync gives up right after opening the port (it falls back to 8765 if it cannot).
 
 ## Docker
 
-The image runs the same single process. Use host networking: watch mode listens for the camera's multicast announcements, which a bridged container does not receive. Run it as your own user so downloads and state stay owned by you, and mount the data folder (pairing identity, catalog, API key) and the download folder:
+The image runs the same single process. Its default command is watch mode with the page on port 80 for the whole network:
 
-```sh
-docker build -t eos-to-immich .
-docker run -d --name eos-to-immich --restart unless-stopped \
-  --network host --user "$(id -u):$(id -g)" \
-  -v "$PWD/data:/data" -v "$HOME/eos-photos:/downloads" \
-  eos-to-immich --watch --data-dir /data --output /downloads \
-  --immich-url http://127.0.0.1:2283 --immich-allow-http
+```
+--watch --data-dir /data --output /downloads --dashboard-port 80 --dashboard-bind auto
 ```
 
-Both folders must exist and be writable by that user. Add `--immich-day-albums`, `--dashboard-port 8765` and `--dashboard-bind LAN_IP` as needed; with host networking the status page is reachable on that address without publishing ports. `docker stop` ends the process cleanly (exit code 130); unfinished downloads and uploads are retried on the next start. `docker logs -f eos-to-immich` shows the log.
+See [Quick start](#quick-start-docker) for the `docker run` line. Notes:
 
-Checked once with the EOS 80D (2026-12-16, Ubuntu, Docker, Immich 3.4.2 test account, existing data folder): a half-press wake was detected inside the container, the new shot (JPEG and CR2) was downloaded, uploaded and added to its day album, the files were owned by the host user, and `docker stop` exited with 130. Not yet tested: Docker Compose, `--restart` after a host reboot, a first run inside the container.
+- Use host networking (`--network host`): the camera's announcements are multicast, which a bridged container does not receive, and the page's `.local` name is announced the same way.
+- The process starts as root only to open port 80, then switches to the owner of the folder mounted at `/data`, so downloads and state stay owned by you. Passing `--user` works too, but then port 80 cannot be opened and the page is on port 8765.
+- Arguments after the image name replace the default command, for example `eos-to-immich --watch --data-dir /data --output /downloads --immich-url http://127.0.0.1:2283 --immich-allow-http` to configure it without the page.
+- `docker stop` ends the process cleanly (exit code 130); unfinished downloads and uploads are retried on the next start. `docker logs -f eos-to-immich` shows the log.
+
+Checked with the EOS 80D (2026-12-16 and 17, Ubuntu, Docker, Immich 3.4.2 test account): a first run in the container with a new data folder (keeping the existing camera pairing) was set up from the page, wakes were detected inside the container, new shots were downloaded, uploaded, added to their day album and removed from the server afterwards, files were owned by the host user, and `docker stop` exited with 130. Not yet tested: pairing a camera for the first time from the page (first-time pairing itself was tested from the command line), Docker Compose, restart after a host reboot, other Linux distributions, a NAS.
 
 ## Development
 
