@@ -124,6 +124,36 @@ By default uploads only appear in the Immich timeline. Add `--immich-day-albums`
 - Turning the option on also files originals uploaded earlier by this tool.
 - If adding to an album fails, the upload itself still counts. The album step is retried on the next run, and the run exits with code 1.
 
+#### Free space after upload (optional)
+
+Originals stay on this server after upload unless you add `--delete-after-upload`. With it, each upload pass then deletes the local copy of every uploaded original that Immich confirms it has: the file is hashed again, and Immich must report an asset with exactly those bytes that is not in its trash. Anything Immich does not confirm is kept and checked again on the next pass. The record stays in `data/state.sqlite3`, so the photo is not downloaded from the camera again. Files on the camera are never deleted. This needs no extra Immich permission (it uses the same duplicate check as uploading). Simulated tests only; the confirmation answer was checked read-only against Immich v3.4.2.
+
+#### Immich API key permissions
+
+Give the key only what it needs. It never needs permission to delete, edit or download assets in Immich.
+
+| Feature | Permissions |
+|---|---|
+| Upload (required) | `asset.upload` |
+| Albums per day (optional) | `album.read`, `album.create`, `albumAsset.create` |
+
+### Saved settings
+
+Settings can be saved in `data/config.json` instead of being given as options each time; an option given on the command line wins (each yes/no option also has a `--no-` form). Example:
+
+```json
+{
+  "immich_url": "http://127.0.0.1:2283",
+  "immich_allow_http": true,
+  "immich_day_albums": true,
+  "photo_format": "both",
+  "delete_after_upload": true,
+  "output": "/downloads"
+}
+```
+
+Also accepted: `min_free_gb`. Unknown settings or wrong types stop the program with an error instead of being ignored. The API key is not stored here but in `data/immich-api-key`.
+
 ## Watch mode (experimental)
 
 Three hardware runs so far (EOS 80D). The first two found two trigger bugs (a re-announcement loop, then missed off/on and half-press wakes). With the current rule, a power-on, an off/on and a half-press wake each gave exactly one sync, the camera's own re-announcements were ignored, it slept normally, and SIGTERM gave exit code 130. A fourth run downloaded 3 new RAW+JPEG shots on a power-on wake, uploaded them and added them to the day's album. With the scan cache and `--backlog skip` (no `--limit`), a wake after new shots read 22 of 5,605 files' details and transferred only the 3 new shots. Long unattended runs are not tested yet.

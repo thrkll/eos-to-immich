@@ -17,6 +17,7 @@ import time
 import uuid
 from pathlib import Path
 
+import config
 import dashboard
 import immich
 import status as status_mod
@@ -528,6 +529,8 @@ def run_immich(args):
         failed = immich.upload_pending(catalog, client, day_albums=args.immich_day_albums)[2]
         if args.immich_day_albums:
             failed += immich.add_to_day_albums(catalog, client)[1]
+        if getattr(args, 'delete_after_upload', False):
+            immich.remove_local_copies(catalog, client)
         return failed
     finally:
         catalog.close()
@@ -586,15 +589,30 @@ def _main():
                                                    'enables uploading staged originals after the camera session')
     immich_group.add_argument('--immich-key-file', type=Path,
                               help='File containing the Immich API key (default: DATA_DIR/immich-api-key)')
-    immich_group.add_argument('--immich-allow-http', action='store_true',
+    immich_group.add_argument('--immich-allow-http', action=argparse.BooleanOptionalAction, default=False,
                               help='Allow a plain http:// Immich URL (trusted LAN only)')
-    immich_group.add_argument('--immich-day-albums', action='store_true',
+    immich_group.add_argument('--immich-day-albums', action=argparse.BooleanOptionalAction, default=False,
                               help='Also add each original to an Immich album named after its capture date '
                                    '(YYYY-MM-DD); the album is created if the user has none of that name')
     immich_group.add_argument('--upload-only', action='store_true',
                               help='Skip the camera; only upload already staged originals')
     immich_group.add_argument('--immich-check', action='store_true',
                               help='Skip the camera; verify URL and key and report pending uploads without uploading')
+    immich_group.add_argument('--delete-after-upload', action=argparse.BooleanOptionalAction, default=False,
+                              help='Free space: delete the local copy of an original once Immich confirms it '
+                                   'has an asset with exactly those bytes (never deletes anything on the camera)')
+    # Saved settings (DATA_DIR/config.json, written by the setup page) are the defaults;
+    # options on the command line override them.
+    early, _ = parser.parse_known_args()
+    try:
+        saved = config.load(early.data_dir)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if 'output' in saved:
+        saved['output'] = Path(saved['output'])
+    if 'min_free_gb' in saved:
+        saved['min_free_gb'] = float(saved['min_free_gb'])
+    parser.set_defaults(**saved)
     args = parser.parse_args()
     if args.limit < 0:
         parser.error('--limit must be nonnegative')

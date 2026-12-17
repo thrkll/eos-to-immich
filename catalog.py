@@ -32,6 +32,8 @@ UPLOAD_COLUMNS = {
     'uploaded_at': 'TEXT',
     'album_state': 'TEXT',                # NULL (not yet) | added | failed; only with day albums
     'album_error': 'TEXT',
+    'local_state': 'TEXT',                # NULL (kept) | removed (after Immich confirmed it) | gone
+    'local_removed_at': 'TEXT',
 }
 # Immich albums this tool created or adopted, by name, so a renamed album is still found.
 ALBUMS_SCHEMA = """
@@ -178,6 +180,17 @@ class Catalog:
                 'upload_attempts=upload_attempts+1, uploaded_at=?, updated=? WHERE id=?',
                 (state, asset_id, error, now if state in ('uploaded', 'duplicate') else None,
                  now, row_id))
+
+    def removable_rows(self):
+        """Uploaded originals whose local copy is still kept."""
+        return self.db.execute(
+            "SELECT * FROM assets WHERE state='staged' AND upload_state IN ('uploaded', 'duplicate') "
+            "AND immich_asset_id IS NOT NULL AND local_state IS NULL ORDER BY id").fetchall()
+
+    def local_removed(self, row_id, state='removed'):
+        with self.db:
+            self.db.execute('UPDATE assets SET local_state=?, local_removed_at=?, updated=? WHERE id=?',
+                            (state, _now(), _now(), row_id))
 
     def pending_album_rows(self):
         """Originals confirmed in Immich that are not yet in their day album."""

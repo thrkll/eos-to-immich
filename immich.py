@@ -346,6 +346,64 @@ def upload_pending(catalog, client, sleep=time.sleep, log=print, day_albums=Fals
     return uploaded, duplicates, failed
 
 
+def remove_local_copies(catalog, client, log=print, batch_size=CHECK_BATCH):
+    """Delete local copies of uploaded originals that Immich has. Returns (removed, kept).
+
+    Each file is hashed again and Immich is asked (bulk-upload-check, the same
+    asset.upload permission) whether it has an asset with exactly these bytes. Only a
+    'duplicate' answer with an asset ID, not in the trash, deletes the local file.
+    Anything else keeps it for the next pass. Camera files are never touched.
+    """
+    removed = kept = 0
+    rows = catalog.removable_rows()
+    for start in range(0, len(rows), batch_size):
+        batch, digests = [], {}
+        for row in rows[start:start + batch_size]:
+            path = row['path']
+            if not path or not os.path.isfile(path):
+                catalog.local_removed(row['id'], 'gone')    # moved or deleted by the user
+                continue
+            digests[str(row['id'])] = file_digests(path)[0]
+            batch.append(row)
+        if not batch:
+            continue
+        results = client.bulk_check(list(digests.items()))
+        for row in batch:
+            result = results.get(str(row['id'])) or {}
+            confirmed = (result.get('action') == 'reject' and result.get('reason') == 'duplicate'
+                         and result.get('assetId') and not result.get('isTrashed'))
+            if not confirmed:
+                kept += 1
+                continue
+            path = row['path']
+            os.unlink(path)
+            _fsync_dir(os.path.dirname(path))
+            catalog.local_removed(row['id'])
+            removed += 1
+            try:
+                os.rmdir(os.path.dirname(path))     # the day folder, once empty
+            except OSError:
+                pass
+    if removed or kept:
+        note = f', {kept} kept (Immich did not confirm them yet)' if kept else ''
+        log(f'Freed space: removed {removed} local cop{"y" if removed == 1 else "ies"} '
+            f'that Immich has{note}', flush=True)
+    return removed, kept
+
+
+def _fsync_dir(path):
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def album_day(row):
     """Album name for a row: its capture date (camera clock) as YYYY-MM-DD."""
     return capture_time(row['capture_date'], row['path'] if row['path'] and os.path.isfile(row['path'])
