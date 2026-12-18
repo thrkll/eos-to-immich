@@ -50,56 +50,52 @@
       </div>
       <dl class="figures">
         <div><dt>Backed up to Immich</dt><dd id="stat-backed">–</dd></div>
+        <div><dt>Backed up today</dt><dd id="stat-today">–</dd></div>
         <div><dt>Waiting to upload</dt><dd id="stat-pending">–</dd></div>
         <div><dt>Free on this server</dt><dd id="stat-free">–</dd></div>
       </dl>
     </div>
   </section>
 
-  <main class="wrap">
+  <main class="wrap home">
+    <section id="notices" class="notices" hidden>
+      <p id="notice-card" class="notice" role="status" hidden></p>
+      <p id="notice-clock" class="notice" role="status" hidden></p>
+    </section>
+
+    <section id="save-page" class="save" hidden>
+      <p><b>Keep this page handy:</b> <span class="addr" id="page-address">eos-to-immich.local</span>
+        <span class="muted" id="save-how"></span></p>
+      <button type="button" id="save-dismiss" class="btn-quiet">Got it</button>
+    </section>
+
     <div class="cols">
+      <section id="camera-panel" class="panel" hidden>
+        <h2 id="camera-name">Camera</h2>
+        <div id="card-row" hidden>
+          <p class="row-label"><span>Memory card</span><span id="card-space"></span></p>
+          <div class="meter"><div id="card-fill" class="meter-fill"></div></div>
+        </div>
+        <dl class="facts">
+          <div id="fact-last" hidden><dt>Last photo</dt><dd id="last-photo"></dd></div>
+          <div id="fact-speed" hidden><dt>Transfer speed</dt><dd id="stat-speed"></dd></div>
+        </dl>
+      </section>
+
       <section class="panel">
         <h2>Recent activity</h2>
         <ol id="summary" class="feed"></ol>
       </section>
-
-      <div class="side">
-        <section id="notices" class="panel notice" hidden>
-          <p id="notice-card" hidden></p>
-          <p id="notice-clock" hidden></p>
-        </section>
-
-        <section id="camera-panel" class="panel" hidden>
-          <h2 id="camera-name">Camera</h2>
-          <div id="card-row" hidden>
-            <p class="row-label"><span>Memory card</span><span id="card-space"></span></p>
-            <div class="meter"><div id="card-fill" class="meter-fill"></div></div>
-          </div>
-          <dl class="facts">
-            <div id="fact-last" hidden><dt>Last photo</dt><dd id="last-photo"></dd></div>
-            <div id="fact-today" hidden><dt>Backed up today</dt><dd id="stat-today"></dd></div>
-            <div id="fact-size" hidden><dt>Backed up in total</dt><dd id="stat-size"></dd></div>
-            <div id="fact-kinds" hidden><dt>By type</dt><dd id="stat-kinds"></dd></div>
-            <div id="fact-speed" hidden><dt>Transfer speed</dt><dd id="stat-speed"></dd></div>
-          </dl>
-        </section>
-
-        <section id="save-page" class="panel save" hidden>
-          <h2>Keep this page handy</h2>
-          <p class="addr" id="page-address">eos-to-immich.local</p>
-          <p class="muted" id="save-how"></p>
-          <button type="button" id="save-dismiss" class="btn-quiet">Got it</button>
-        </section>
-        <section class="panel">
-          <h2>How it works</h2>
-          <ol class="how">
-            <li><span class="step-n">1</span><span>Switch the camera on within reach of the Wi-Fi network this server is on.</span></li>
-            <li><span class="step-n">2</span><span>New photos are copied within seconds, also while you keep shooting.</span></li>
-            <li><span class="step-n">3</span><span>They appear in Immich. Nothing on the camera is changed.</span></li>
-          </ol>
-        </section>
-      </div>
     </div>
+
+    <section class="panel">
+      <h2>How it works</h2>
+      <ol class="how">
+        <li><span class="step-n">1</span><span>Switch the camera on within reach of the Wi-Fi network this server is on.</span></li>
+        <li><span class="step-n">2</span><span>New photos are copied within seconds, also while you keep shooting.</span></li>
+        <li><span class="step-n">3</span><span>They appear in Immich. Nothing on the camera is changed.</span></li>
+      </ol>
+    </section>
 
     <section class="panel faq" id="faq">
       <h2>Questions</h2>
@@ -148,6 +144,8 @@
             <dt>Uploaded</dt><dd id="local-uploaded">–</dd>
             <dt>Already in Immich</dt><dd id="local-duplicate">–</dd>
             <dt>Failed, will retry</dt><dd id="local-failed">–</dd>
+            <dt>Backed up in total</dt><dd id="stat-size">–</dd>
+            <dt>By type</dt><dd id="stat-kinds">–</dd>
           </dl>
         </section>
         <section>

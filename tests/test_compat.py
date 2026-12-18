@@ -166,6 +166,41 @@ class ClockTests(unittest.TestCase):
         self.assertIsNone(eos_sync.clock_offset(None, seen))
 
 
+class ConnectClockTests(CameraTestCase):
+    """A shot found at connect counts only if the card was fully listed minutes before."""
+
+    def second_session(self, known_ago, ahead_minutes=11):
+        import datetime
+        objects = sample_objects()
+        self.run_sync(FakeCamera(objects))                       # the card is now fully known
+        taken = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=30) \
+            + datetime.timedelta(minutes=ahead_minutes)
+        objects[0x30] = Obj('IMG_0200.JPG', b'x' * 500, date=taken.strftime('%Y%m%dT%H%M%S'))
+        st = status.Status()
+        self.run_sync(FakeCamera(objects), status=st, card_known_at=eos_sync.time.time() - known_ago)
+        return st.snapshot()['camera']['clock_offset']
+
+    def test_shot_that_woke_the_camera_measures_the_clock(self):
+        offset = self.second_session(known_ago=90)
+        # The shot was taken within the last 90 s; the estimate errs toward zero.
+        self.assertGreater(offset, 11 * 60 - 100)
+        self.assertLessEqual(offset, 11 * 60 + 5)
+
+    def test_correct_clock_measures_zero(self):
+        self.assertEqual(self.second_session(known_ago=90, ahead_minutes=0), 0)
+
+    def test_old_listing_is_not_used(self):
+        self.assertIsNone(self.second_session(known_ago=eos_sync.CLOCK_WINDOW + 60))
+
+    def test_wide_window_errs_toward_zero(self):
+        import datetime
+        utc = datetime.timezone.utc
+        at = lambda s: datetime.datetime.strptime(s, '%Y%m%dT%H%M%S').replace(tzinfo=utc).timestamp()
+        self.assertEqual(eos_sync.clock_offset('20261218T095600', at('20261218T094329'), at('20261218T094454')), 666)
+        self.assertEqual(eos_sync.clock_offset('20261218T094420', at('20261218T094329'), at('20261218T094454')), 0)
+        self.assertEqual(eos_sync.clock_offset('20261218T104420', at('20261218T094329'), at('20261218T094454')), 3600)
+
+
 class StatsTests(CameraTestCase):
     def test_backed_up_totals_by_type(self):
         from catalog import Catalog

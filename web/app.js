@@ -92,19 +92,16 @@ function renderCamera(st) {
   const last = captureTime(stats.last_capture);
   show('fact-last', !!last);
   if (last) set('last-photo', last);
-  show('fact-today', stats.today > 0);
-  if (stats.today > 0) set('stat-today', plural(stats.today, 'file'));
-  show('fact-size', stats.bytes > 0);
-  if (stats.bytes > 0) set('stat-size', size(stats.bytes));
+  set('stat-today', stats.today === null || stats.today === undefined ? '–' : stats.today ? plural(stats.today, 'file') : 'None');
+  set('stat-size', stats.bytes > 0 ? size(stats.bytes) : '–');
   const kinds = stats.kinds || {};
   const parts = [['jpeg', 'JPEG'], ['raw', 'RAW'], ['video', 'Video']]
     .filter(function (k) { return kinds[k[0]]; })
     .map(function (k) { return k[1] + ' ' + kinds[k[0]].toLocaleString(); });
-  show('fact-kinds', parts.length > 1);
-  set('stat-kinds', parts.join(' · '));
+  set('stat-kinds', parts.join(' · ') || '–');
   show('fact-speed', stats.speed > 0);
   if (stats.speed > 0) set('stat-speed', (stats.speed / 1e6).toFixed(1) + ' MB/s');
-  show('camera-panel', !!name || hasCard || !!last || stats.bytes > 0);
+  show('camera-panel', !!name || hasCard || !!last);
 
   show('notice-card', hasCard && low);
   if (hasCard && low) {

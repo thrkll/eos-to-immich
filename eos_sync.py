@@ -495,17 +495,26 @@ def wanted(name, size, args):
     return True
 
 
-def clock_offset(capture_date, seen_at):
-    """Camera clock minus UTC, in seconds, from a shot that appeared at seen_at (epoch).
+CLOCK_WINDOW = 600   # a shot found at connect is used only if the card was fully known this recently
 
-    The camera records local time without a zone, so this includes its time zone; the
-    page compares it with the browser's zone. Only shots seen while connected are
-    used: they were taken at most a few seconds before seen_at. None if unparseable."""
+
+def clock_offset(capture_date, earliest, latest=None):
+    """Camera clock minus UTC, in seconds, from a shot taken between earliest and latest (epoch).
+
+    The camera records local time without a zone, so this includes its time zone (whole
+    hours, which the page sets aside). Within the hour the answer is the offset nearest
+    zero that fits the window, so a wide window can only understate the error, never
+    invent one. None if the date is unparseable."""
+    latest = earliest if latest is None else latest
     try:
         taken = datetime.datetime.strptime(capture_date[:15], '%Y%m%dT%H%M%S')
     except (TypeError, ValueError):
         return None
-    return round(taken.replace(tzinfo=datetime.timezone.utc).timestamp() - seen_at)
+    stamp = taken.replace(tzinfo=datetime.timezone.utc).timestamp()
+    low, high = stamp - latest, stamp - earliest
+    hours = round((low + high) / 2 / 3600) * 3600
+    low, high = low - hours, high - hours
+    return round(hours + (low if low > 0 else high if high < 0 else 0))
 
 
 def follow(camera, catalog, args, st, seen, after_new, min_free, clock=None, sleep=None):
@@ -541,6 +550,7 @@ def follow(camera, catalog, args, st, seen, after_new, min_free, clock=None, sle
                 return total, False
             new += [(storage, h) for h in sorted(handles - before)]
             seen[storage] = handles
+        args.card_known_at = seen_at
         if not new:
             continue
         quiet_until = clock() + FOLLOW_QUIET
@@ -610,6 +620,7 @@ def sync(args):
                 print(f'Inspected {inspected} objects', flush=True)
             return metadata(camera.op(0x1008, handle))
 
+        listed_at, newest = time.time(), None   # newest: capture date of the newest handle not seen before
         for storage in uints(camera.op(0x1004)):
             all_handles = uints(camera.op(0x1007, storage, 0, 0))
             handles = sorted(all_handles, reverse=True)
@@ -646,6 +657,8 @@ def sync(args):
                     from_cache = handle not in known and info is not None
                     if info is None:
                         info = known[handle] = inspect(handle)
+                        if cache and info[3] and (newest is None or info[3] > newest):
+                            newest = info[3]
                     while True:
                         name, size, parent, date = info
                         if not name or Path(name).suffix.lower() not in MEDIA or not size:
@@ -724,6 +737,14 @@ def sync(args):
             print('Requested file not found in inspected objects.', flush=True)
         success = completed = True
         whole_card = not (args.limit or args.file or low_disk)
+        known_at = getattr(args, 'card_known_at', None)
+        if newest and known_at and not cache_failed and 0 < listed_at - known_at <= CLOCK_WINDOW:
+            # A new shot since the card was last fully listed, minutes ago: taken in that window.
+            offset = clock_offset(newest, known_at, listed_at)
+            if offset is not None:
+                st.update('camera', clock_offset=offset)
+        if whole_card:
+            args.card_known_at = listed_at
         if not args.file:
             other = {k: v for k, v in types.items() if k not in MEDIA}
             card = st.snapshot()['card']
