@@ -461,6 +461,7 @@ def fetch(camera, catalog, args, st, storage, handle, info, min_free):
         partial, sha256, sha1 = download(camera, handle, size, folder / name, st.transfer_progress)
         path, created = publish(partial, folder / name, sha256)
         catalog.staged(key, path.resolve(), sha256, sha1)
+        st.replace('local', catalog.counts())     # waiting-to-upload count, live
     except BaseException as exc:
         catalog.failed(key, 'interrupted' if isinstance(exc, KeyboardInterrupt)
                        else f'{type(exc).__name__}: {exc}')
@@ -481,6 +482,20 @@ def fetch(camera, catalog, args, st, storage, handle, info, min_free):
     if size >= 1024 * 1024 and elapsed > 0:      # small files say little about speed
         st.update('stats', speed=size / elapsed)
     return 'downloaded'
+
+
+def _to_copy(catalog, storage, info, args):
+    """True if this object will be downloaded: a wanted kind, not copied or set aside before."""
+    name, size, parent, date = info
+    if not wanted(name, size, args):
+        return False
+    row = catalog.get((storage, parent, name, size, date))
+    return row is None or row['state'] not in ('staged', 'skipped')
+
+
+def _dequeue(st):
+    queued = st.snapshot()['session'].get('queued') or 0
+    st.update('session', queued=max(0, queued - 1))
 
 
 def wanted(name, size, args):
@@ -555,16 +570,17 @@ def follow(camera, catalog, args, st, seen, after_new, min_free, clock=None, sle
             continue
         quiet_until = clock() + FOLLOW_QUIET
         got = 0
+        infos = []
         for storage, handle in new:
             info = metadata(camera.op(0x1008, handle))
             catalog.save_handles(storage, seen[storage], {handle: info})
-            name, size, parent, date = info
-            if not wanted(name, size, args):
-                continue
-            row = catalog.get((storage, parent, name, size, date))
-            if row is not None and row['state'] in ('staged', 'skipped'):
-                continue
+            if _to_copy(catalog, storage, info, args):
+                infos.append((storage, handle, info))
+        st.update('session', queued=len(infos))
+        for storage, handle, info in infos:
+            date = info[3]
             result = fetch(camera, catalog, args, st, storage, handle, info, min_free)
+            _dequeue(st)
             if result == 'low_disk':
                 return total + got, True
             got += result == 'downloaded'
@@ -603,7 +619,7 @@ def sync(args):
         redo_skipped = catalog is not None and backlog == 'download'
         use_cache = catalog is not None and not _full_scan_due(catalog)
         st.update('camera', state='connecting', last_session=time.time())
-        st.replace('session', {'downloaded': 0, 'present': 0})
+        st.replace('session', {'downloaded': 0, 'present': 0, 'queued': 0})
         camera.connect()
         details = camera_details(camera)
         name = details.get('model') or camera.camera_name
@@ -650,6 +666,13 @@ def sync(args):
                         cache, cache_failed, reset = {}, True, True
                         known = {handle: info}
                         break
+            if cache and not (args.list or args.file or baseline):
+                # Inspect new handles first, so the page can count what is still to copy.
+                for handle in handles:
+                    if handle not in cache and handle not in known:
+                        known[handle] = inspect(handle)
+                queued = sum(1 for h in handles if h not in cache and _to_copy(catalog, storage, known[h], args))
+                st.update('session', queued=queued)
             try:
                 for handle in handles:
                     scanned += 1
@@ -657,8 +680,8 @@ def sync(args):
                     from_cache = handle not in known and info is not None
                     if info is None:
                         info = known[handle] = inspect(handle)
-                        if cache and info[3] and (newest is None or info[3] > newest):
-                            newest = info[3]
+                    if cache and handle not in cache and info[3] and (newest is None or info[3] > newest):
+                        newest = info[3]
                     while True:
                         name, size, parent, date = info
                         if not name or Path(name).suffix.lower() not in MEDIA or not size:
@@ -716,6 +739,7 @@ def sync(args):
                             break
                         continue
                     result = fetch(camera, catalog, args, st, storage, handle, info, min_free)
+                    _dequeue(st)
                     if result == 'low_disk':
                         low_disk = True
                         break
@@ -784,6 +808,7 @@ def sync(args):
         error = f'{type(exc).__name__}: {exc}'
         raise
     finally:
+        st.update('session', queued=0)
         fields = {'camera_name': camera.camera_name, 'model': details.get('model'),
                   'firmware': details.get('firmware'), 'card_space_reported': 'card_free' in details,
                   'last_session': 'ok' if completed else 'failed', 'last_error': error}

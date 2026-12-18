@@ -123,7 +123,7 @@ class SyncStatusTests(CameraTestCase):
         self.assertEqual(snap['card']['media'], 3)
         self.assertTrue(snap['card']['complete'])
         self.assertIsNotNone(snap['card']['as_of'])
-        self.assertEqual(snap['session'], {'downloaded': 3, 'present': 0})
+        self.assertEqual(snap['session'], {'downloaded': 3, 'present': 0, 'queued': 0})
         self.assertIsNone(snap['transfer'])
         texts = [e['text'] for e in snap['events']]
         self.assertIn('Camera session finished: 3 downloaded', texts)
@@ -131,7 +131,7 @@ class SyncStatusTests(CameraTestCase):
         self.assertTrue(any(t.startswith('Downloaded MVI_0002.MP4') for t in texts))
         # A second session finds everything present and resets the session counts.
         self.run_sync(FakeCamera(sample_objects()), status=st)
-        self.assertEqual(st.snapshot()['session'], {'downloaded': 0, 'present': 3})
+        self.assertEqual(st.snapshot()['session'], {'downloaded': 0, 'present': 3, 'queued': 0})
         self.assertEqual(st.snapshot()['summary'][0]['text'], 'No new photos on the camera')
 
     def test_progress_reaches_the_full_size(self):

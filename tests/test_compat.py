@@ -201,6 +201,44 @@ class ConnectClockTests(CameraTestCase):
         self.assertEqual(eos_sync.clock_offset('20261218T104420', at('20261218T094329'), at('20261218T094454')), 3600)
 
 
+class RecordingStatus(status.Status):
+    """Remembers every waiting count the page could have shown."""
+
+    def __init__(self):
+        super().__init__()
+        self.waiting = []
+
+    def update(self, section, **fields):
+        super().update(section, **fields)
+        if section == 'session' and 'queued' in fields:
+            snap = self.snapshot()
+            self.waiting.append(fields['queued'] + (snap['local'] or {}).get('upload_pending', 0))
+
+
+class WaitingTests(CameraTestCase):
+    def test_new_files_on_the_camera_count_as_waiting_until_copied(self):
+        objects = sample_objects()
+        self.run_sync(FakeCamera(objects))                 # the card is known; 3 files copied, none uploaded
+        for i in range(4):
+            objects[0x40 + i] = Obj(f'IMG_05{i:02}.JPG', os.urandom(800))
+        st = RecordingStatus()
+        eos_sync.refresh_status(self.args(status=st))      # watch mode loads the totals first
+        self.run_sync(FakeCamera(objects), status=st)
+        # 3 copied earlier and 4 found: 7 waiting all along, whether still on the camera or not.
+        self.assertEqual(set(st.waiting), {7})
+        self.assertEqual(st.snapshot()['session']['queued'], 0)
+        self.assertEqual(st.snapshot()['local']['upload_pending'], 7)
+
+    def test_files_skipped_by_type_are_not_counted(self):
+        objects = sample_objects()
+        self.run_sync(FakeCamera(objects))
+        objects[0x40] = Obj('IMG_0600.JPG', os.urandom(800))
+        st = RecordingStatus()
+        eos_sync.refresh_status(self.args(status=st))
+        self.run_sync(FakeCamera(objects), status=st, include=['raw', 'video'])
+        self.assertEqual(max(st.waiting), 3)
+
+
 class StatsTests(CameraTestCase):
     def test_backed_up_totals_by_type(self):
         from catalog import Catalog

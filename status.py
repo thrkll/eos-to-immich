@@ -27,7 +27,8 @@ def _initial():
         'card': {'objects': None, 'media': None, 'complete': False, 'as_of': None, 'other': {},
                  'capacity': None, 'free': None},   # capacity/free: bytes, if the camera reports them
         'transfer': None,
-        'session': {'downloaded': 0, 'present': 0},
+        # 'queued': new files found on the camera and not copied yet (counted as waiting to upload).
+        'session': {'downloaded': 0, 'present': 0, 'queued': 0},
         # Totals from the local catalog, refreshed by the worker after each pass.
         'local': None,
         'immich': {'enabled': False, 'state': 'unknown', 'last_pass': None, 'last_success': None,

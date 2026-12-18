@@ -204,10 +204,15 @@ function network(st) {
 }
 
 
+// Files not in Immich yet: copied and waiting, plus new ones still on the camera.
+function waiting(st) {
+  return (st.local ? st.local.upload_pending : 0) + ((st.session && st.session.queued) || 0);
+}
+
 // The one-sentence answer to "are my photos safe?", most urgent first. Short on purpose.
 function overview(st) {
   const cam = st.camera, im = st.immich, local = st.local, tr = st.transfer, now = st.now;
-  const pending = local ? local.upload_pending : 0;
+  const pending = waiting(st);
   const sto = st.storage;
   const setup = st.setup;
   const keepOn = 'Keep the camera on';
@@ -215,7 +220,8 @@ function overview(st) {
     const steps = [setup.immich, setup.paired, !!setup.backlog].filter(Boolean).length;
     return {tone: 'idle', title: 'Finish setting up', line: steps + ' of 3 steps done'};
   }
-  if (tr) return {tone: 'busy', title: 'Getting new photos…', line: keepOn};
+  const queued = (st.session && st.session.queued) || 0;
+  if (tr) return {tone: 'busy', title: 'Getting new photos…', line: queued > 1 ? plural(queued, 'file') + ' to go. ' + keepOn : keepOn};
   if (cam.state === 'connecting') return {tone: 'busy', title: 'Connecting to the camera…', line: keepOn};
   if (cam.state === 'scanning') return {tone: 'busy', title: 'Looking for new photos…', line: keepOn};
   if (cam.state === 'watching') {
@@ -384,7 +390,8 @@ function render(st) {
   const local = st.local || {};
   const backed = (local.uploaded || 0) + (local.duplicate || 0);
   set('stat-backed', st.local ? plural(backed, 'file') : '–');
-  set('stat-pending', st.local ? (local.upload_pending ? plural(local.upload_pending, 'file') : 'None') : '–');
+  const wait = waiting(st);
+  set('stat-pending', st.local ? (wait ? plural(wait, 'file') : 'None') : '–');
   set('stat-free', size(st.storage.free));
 
   // Technical details

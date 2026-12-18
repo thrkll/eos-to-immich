@@ -88,6 +88,27 @@ class FollowTests(CameraTestCase):
                       follow_clock=clock.clock, follow_sleep=clock.sleep)
         self.assertIsNone(args.status.snapshot()['camera']['clock_offset'])
 
+    def test_shots_still_on_the_camera_are_counted_as_waiting(self):
+        objects = sample_objects()
+        fake = FakeCamera(objects)
+        counts = []
+
+        def shoot():
+            objects[0x20] = Obj('IMG_0003.JPG', os.urandom(2000))
+            objects[0x21] = Obj('IMG_0003.CR2', os.urandom(3000), fmt=FMT_CR2)
+        clock = Clock({3: shoot})
+        args, _ = self.follow_args(clock)
+        update = args.status.update
+
+        def record(section, **fields):
+            update(section, **fields)
+            if section == 'session' and 'queued' in fields:
+                counts.append(fields['queued'])
+        args.status.update = record
+        self.run_sync(fake, status=args.status, follow=args.follow,
+                      follow_clock=clock.clock, follow_sleep=clock.sleep)
+        self.assertEqual(counts[-4:], [2, 1, 0, 0])    # found two, copied one by one, session over
+
     def test_nothing_new_closes_after_the_quiet_period(self):
         fake = FakeCamera(sample_objects())
         clock = Clock()
