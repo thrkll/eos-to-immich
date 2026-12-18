@@ -17,10 +17,12 @@ def pixel(x, y, n):
     cx, cy = min(max(u, r), 1 - r), min(max(v, r), 1 - r)
     if math.hypot(u - cx, v - cy) > r:
         return None                                # transparent corner
-    d = math.hypot(u - 0.5, v - 0.53)
+    d = math.hypot(u - 0.5, v - 0.5)
     ring = 0.27 <= d <= 0.33
-    shaft = abs(u - 0.5) <= 0.045 and 0.42 <= v <= 0.66
-    head = 0.30 <= v <= 0.46 and abs(u - 0.5) <= (v - 0.30) * 0.9
+    # Arrow centred in the ring: head 0.335-0.475, shaft to 0.675 (the head is heavier,
+    # so the whole arrow sits a hair below the geometric centre to look centred).
+    shaft = abs(u - 0.5) <= 0.045 and 0.455 <= v <= 0.675
+    head = 0.335 <= v <= 0.475 and abs(u - 0.5) <= (v - 0.335) * 0.9
     return WHITE if ring or shaft or head else BLUE
 
 

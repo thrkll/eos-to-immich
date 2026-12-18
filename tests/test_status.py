@@ -127,12 +127,12 @@ class SyncStatusTests(CameraTestCase):
         self.assertIsNone(snap['transfer'])
         texts = [e['text'] for e in snap['events']]
         self.assertIn('Camera session finished: 3 downloaded', texts)
-        self.assertEqual([e['text'] for e in snap['summary']], ['Copied 3 new files from the camera'])
+        self.assertEqual([e['text'] for e in snap['summary']], ['3 new files from the camera'])
         self.assertTrue(any(t.startswith('Downloaded MVI_0002.MP4') for t in texts))
         # A second session finds everything present and resets the session counts.
         self.run_sync(FakeCamera(sample_objects()), status=st)
         self.assertEqual(st.snapshot()['session'], {'downloaded': 0, 'present': 3})
-        self.assertEqual(st.snapshot()['summary'][0]['text'], 'Checked the camera: no new photos')
+        self.assertEqual(st.snapshot()['summary'][0]['text'], 'No new photos on the camera')
 
     def test_progress_reaches_the_full_size(self):
         st = status.Status()
@@ -206,7 +206,7 @@ class PassStatusTests(CameraTestCase):
         self.assertIsNotNone(snap['immich']['last_error'])
         self.assertNotIn('placeholder-key', str(snap))
         self.assertEqual(len(snap['summary']), 1)
-        self.assertIn("Couldn't upload to Immich", snap['summary'][0]['text'])
+        self.assertIn("Couldn't reach Immich", snap['summary'][0]['text'])
 
 
 class WatcherStatusTests(unittest.TestCase):
@@ -243,7 +243,7 @@ class WatcherStatusTests(unittest.TestCase):
         w.sleep = sleep
         with self.assertRaises(Exception):
             w.run(startup_attempt=False)
-        self.assertEqual([e['text'] for e in self.st.snapshot()['summary']], ['Camera joined the Wi-Fi network'])
+        self.assertEqual([e['text'] for e in self.st.snapshot()['summary']], ['Camera is on'])
         cooling = [c for c in seen if c['state'] == 'cooldown']
         self.assertTrue(cooling)
         self.assertIsNotNone(cooling[0]['next_attempt'])
@@ -258,7 +258,7 @@ class WatcherStatusTests(unittest.TestCase):
             w.run(startup_attempt=False)
         snap = self.st.snapshot()
         self.assertEqual(snap['camera']['state'], 'missed')
-        self.assertIn("couldn't be reached", snap['summary'][0]['text'])
+        self.assertIn("Couldn't connect to the camera", snap['summary'][0]['text'])
 
 
 class UploadSummaryTests(CameraTestCase):
@@ -277,8 +277,8 @@ class UploadSummaryTests(CameraTestCase):
             self.assertTrue(eos_sync.upload_pass(args))     # nothing left: no new entry
         snap = st.snapshot()
         texts = [e['text'] for e in snap['summary']]
-        self.assertEqual(texts[0], 'Backed up 3 files to Immich')
-        self.assertEqual(texts.count('Backed up 3 files to Immich'), 1)
+        self.assertEqual(texts[0], '3 files backed up to Immich')
+        self.assertEqual(texts.count('3 files backed up to Immich'), 1)
         self.assertEqual(snap['immich']['state'], 'ok')
         self.assertEqual(snap['local']['upload_pending'], 0)
 

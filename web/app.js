@@ -85,130 +85,95 @@ function network(st) {
   return {on: true};
 }
 
-function upToDate(st) {
-  const cam = st.camera;
-  // Synced since the camera last woke (its re-announcement after a session is no wake).
-  return network(st).on && cam.last_success !== null && cam.last_wake !== null &&
-    cam.last_success >= cam.last_wake;
-}
 
-// The one-sentence answer to "is everything backed up?", most urgent first.
+// The one-sentence answer to "are my photos safe?", most urgent first. Short on purpose.
 function overview(st) {
   const cam = st.camera, im = st.immich, local = st.local, tr = st.transfer, now = st.now;
   const pending = local ? local.upload_pending : 0;
   const sto = st.storage;
-  const done = im.enabled ? 'backed up' : 'saved on the server';
   const setup = st.setup;
+  const keepOn = 'Keep the camera on';
   if (setup && !setup.complete && !tr && cam.state !== 'connecting' && cam.state !== 'scanning') {
     const steps = [setup.immich, setup.paired, !!setup.backlog].filter(Boolean).length;
     return {tone: 'idle', title: 'Finish setting up', line: steps + ' of 3 steps done'};
   }
-  if (tr) {
-    const copied = st.session.downloaded;
-    return {tone: 'busy', title: 'Copying photos from the camera…',
-            line: (copied ? plural(copied, 'file') + ' copied so far. ' : '') + 'Keep the camera on until this finishes'};
-  }
-  if (cam.state === 'connecting') {
-    return {tone: 'busy', title: 'Camera found, connecting…', line: 'Keep the camera on until this finishes'};
-  }
-  if (cam.state === 'scanning') {
-    return {tone: 'busy', title: 'Checking the camera for new photos…', line: 'Keep the camera on until this finishes'};
-  }
+  if (tr) return {tone: 'busy', title: 'Getting new photos…', line: keepOn};
+  if (cam.state === 'connecting') return {tone: 'busy', title: 'Connecting to the camera…', line: keepOn};
+  if (cam.state === 'scanning') return {tone: 'busy', title: 'Looking for new photos…', line: keepOn};
   if (cam.state === 'watching') {
-    return {tone: 'ok', title: 'Connected: new photos are copied as you take them',
-            line: im.enabled ? 'Each photo appears in Immich a few seconds after you take it' : ''};
+    return {tone: 'ok', title: 'Connected',
+            line: im.enabled ? 'New photos go to Immich as you take them' : 'New photos are saved as you take them'};
   }
   if (cam.state === 'cooldown') {
     const wait = cam.next_attempt ? Math.max(0, Math.round(cam.next_attempt - now)) : null;
-    return {tone: 'busy', title: 'The camera did not answer, trying again…',
-            line: (wait !== null ? 'Next try in ' + wait + ' s. ' : '') + 'Keep the camera on'};
+    return {tone: 'busy', title: 'Camera not answering', line: wait !== null ? 'Trying again in ' + wait + ' s' : 'Trying again'};
   }
   if (im.enabled && im.state === 'uploading') {
-    return {tone: 'busy', title: 'Uploading to Immich…',
-            line: (pending ? plural(pending, 'file') + ' to go. ' : '') + 'The camera can be switched off'};
+    return {tone: 'busy', title: 'Uploading to Immich…', line: 'You can switch the camera off'};
   }
   if (sto.free !== null && sto.min_free !== null && sto.free < sto.min_free) {
-    return {tone: 'warn', title: 'The server is running out of space',
-            line: 'New photos are not copied until space is freed (' + size(sto.free) + ' left)'};
+    return {tone: 'warn', title: 'Server almost full', line: 'New photos stay on the camera until there is space'};
   }
   if (im.enabled && im.state === 'error') {
-    return {tone: 'warn', title: "Can't upload to Immich",
-            line: 'The photos are safe on this server and are uploaded once Immich is back'};
+    return {tone: 'warn', title: "Can't reach Immich", line: 'Your photos are safe here and upload once Immich is back'};
   }
   if (cam.state === 'missed') {
-    return {tone: 'warn', title: "Couldn't copy from the camera",
-            line: 'New photos are copied next time. If this keeps happening, check that the camera is still paired'};
+    return {tone: 'warn', title: "Couldn't connect to the camera", line: 'Trying again next time it is on'};
   }
   if (im.enabled && pending) {
-    return {tone: 'warn', title: plural(pending, 'file') + ' waiting to upload to Immich',
-            line: 'Uploading is tried again after the next camera visit'};
+    return {tone: 'warn', title: plural(pending, 'file') + ' waiting for Immich', line: 'Retried automatically'};
   }
   if (!local) return {tone: 'idle', title: 'Starting…', line: ''};
   if (!cam.last_success && !local.staged) {
-    return {tone: 'idle', title: 'Waiting for the camera', line: ''};
+    return {tone: 'idle', title: 'Waiting for the camera', line: 'Switch it on at home'};
   }
-  if (upToDate(st)) {
-    return {tone: 'ok', title: 'Up to date: all new photos from the camera are ' + done, line: ''};
-  }
-  return {tone: 'ok', title: 'All photos copied so far are ' + done,
-          line: 'New photos are copied the next time the camera is on'};
+  return {tone: 'ok', title: im.enabled ? 'All photos backed up' : 'All photos saved', line: ''};
 }
 
 // Camera indicator: colour plus words (the colour alone is not the message).
 function presence(st) {
   const cam = st.camera, now = st.now;
   const net = network(st);
-  const joinHint = 'After switching the camera on, it takes about 15 seconds to join the network.';
-  if (cam.state === 'connecting') return {dot: 'busy', label: 'Camera on Wi-Fi, connecting', extra: '', hint: ''};
-  if (cam.state === 'cooldown') return {dot: 'busy', label: 'Camera on Wi-Fi, retrying the connection', extra: '', hint: ''};
-  if (cam.state === 'scanning') return {dot: 'busy', label: 'Connected, checking for new photos', extra: '', hint: ''};
-  if (cam.state === 'downloading') return {dot: 'busy', label: 'Connected, copying photos', extra: '', hint: ''};
-  if (cam.state === 'watching') return {dot: 'on', label: 'Connected, watching for new photos', extra: '', hint: ''};
-  const synced = cam.last_success ? 'last synced ' + since(cam.last_success, now) : '';
-  if (cam.state === 'missed') {
-    return {dot: 'off', label: 'Could not connect to the camera', extra: synced, hint: ''};
-  }
-  if (net.on) return {dot: 'on', label: 'Camera on Wi-Fi', extra: synced, hint: ''};
+  const synced = cam.last_success ? 'synced ' + since(cam.last_success, now) : '';
+  if (cam.state === 'connecting' || cam.state === 'cooldown') return {dot: 'busy', label: 'Camera found', extra: '', hint: ''};
+  if (cam.state === 'scanning' || cam.state === 'downloading') return {dot: 'busy', label: 'Camera connected', extra: '', hint: ''};
+  if (cam.state === 'watching') return {dot: 'on', label: 'Camera connected', extra: '', hint: ''};
+  if (cam.state === 'missed') return {dot: 'off', label: 'Camera not reached', extra: synced, hint: ''};
+  if (net.on) return {dot: 'on', label: 'Camera on', extra: synced, hint: ''};
   if (net.why === 'never') {
-    return {dot: 'unknown', label: 'Camera not seen on Wi-Fi yet', extra: '', hint: joinHint};
+    return {dot: 'unknown', label: 'Camera not seen yet', extra: '',
+            hint: 'It shows up about 15 seconds after you switch it on.'};
   }
-  if (net.why === 'silent') {
-    return {dot: 'off', label: 'Camera not heard from for ' + since(cam.last_alive, now).replace(' ago', ''),
-            extra: synced, hint: 'Probably off or out of range. ' + joinHint};
-  }
-  return {dot: 'off', label: 'Camera not on Wi-Fi', extra: [cam.last_byebye ? 'left ' + since(cam.last_byebye, now) : '', synced].filter(Boolean).join(', '),
-          hint: 'Off or out of range. ' + joinHint};
+  return {dot: 'off', label: 'Camera off', extra: synced, hint: ''};
 }
 
 const HERO_ICON = {ok: 'i-check', busy: 'i-sync', warn: 'i-warn', idle: 'i-camera'};
 
+const REPORT_URL = 'https://github.com/thrkll/eos-to-immich/issues';
 const FAQ = [
   ['Do I have to keep the camera on?',
-   ['No. At home, switch the camera on or half-press the shutter button. New photos are copied a few seconds later, and photos you take while it stays on are copied as you take them. About a minute after your last photo the camera is left alone, so it can switch itself off as usual.',
-    'If the camera switches off in the middle of copying, nothing is lost: that photo is copied again next time.']],
+   ['No. Switch it on at home and new photos arrive in Immich a few seconds later, also while you keep shooting. About a minute after your last photo, the camera is left alone to switch off as usual.']],
   ['Can I delete photos from the memory card?',
-   ['Yes, once they are in Immich. When this page says your photos are backed up, you can delete them or format the card in the camera.',
-    'This never deletes or changes anything on the card. A photo you delete before it was copied is not backed up, so if in doubt, look for it in Immich first.']],
+   ['Yes, once they are in Immich. EOS to Immich never deletes or changes anything on the card, so if in doubt, check Immich first.']],
   ['What happens when I am away from home?',
-   ['Nothing changes: your photos stay on the card. Back home, switch the camera on or half-press the shutter button, and they are copied and uploaded.']],
-  ['Does it drain the camera\u2019s battery?',
-   ['It never wakes the camera; it waits until the camera joins your Wi-Fi. While the camera is on, it checks for new photos every few seconds, which keeps the camera awake, and stops about a minute after your last photo so the camera can switch off.']],
+   ['Nothing. Your photos stay on the card and are backed up when you are home and switch the camera on.']],
+  ['Does it drain the battery?',
+   ['Barely. It never wakes the camera. While the camera is on it checks for new photos every few seconds, and it stops a minute after your last photo so the camera can sleep.']],
   ['Can I still use the Canon app on my phone?',
-   ['Yes. This has its own connection on the camera, and your phone\u2019s connection is kept. The camera talks to one of them at a time: after using the phone, make sure the camera joins your home Wi-Fi again.']],
+   ['Yes. Your phone keeps its own pairing. The camera talks to one at a time, so afterwards let it join your home Wi-Fi again.']],
   ['Where do my photos end up?',
-   ['In the Immich account the API key belongs to, as the original files with all their details: date, camera settings and location if recorded. With \u201cAlbum per day\u201d, also in an album for each day.']],
+   ['In the Immich account the API key belongs to, as the original files with all their details. With \u201cAlbum per day\u201d, also in an album for each day.']],
   ['Do my photos leave my home?',
-   ['Only to your own Immich server. There is no cloud service in between.']],
+   ['Only to your own Immich server. No cloud in between.']],
   ['Why is a photo in the wrong day\u2019s album?',
-   ['Photos are dated by the camera\u2019s own clock, just as Immich would show them from the memory card. If the camera\u2019s clock is off, a photo taken just before midnight can land on the next day. Set the date and time in the camera\u2019s menu to fix it for new photos.']],
+   ['Photos are dated by the camera\u2019s clock. If it is a few minutes off, a photo taken near midnight lands on the wrong day. Set the time in the camera\u2019s menu.']],
   ['Does opening this page wake the camera?',
-   ['No. The page only shows what EOS to Immich last saw. It never contacts the camera, so you can keep it open.']],
-  ['Why does it take a few seconds after switching on?',
-   ['The camera first joins your Wi-Fi network, which usually takes 10 to 15 seconds. Then copying starts.']],
-  ['What if Immich or this server is off?',
-   ['Photos stay on the camera until this server runs again. Photos already copied wait here and are uploaded as soon as Immich can be reached.']],
+   ['No. The page only shows what EOS to Immich last saw, so you can keep it open.']],
+  ['What if Immich or the server is off?',
+   ['Nothing is lost. Photos wait on the camera, or on the server, and are backed up once everything is running again.']],
   ['Which cameras work?',
-   ['Tested with the Canon EOS 80D. Other Canon EOS cameras with a \u201cConnect to smartphone\u201d Wi-Fi function may work but have not been tested yet.']],
+   ['Tested on the Canon EOS 80D. Most Canon cameras with Wi-Fi and a \u201cConnect to smartphone\u201d option may work too, but we haven\u2019t tried them yet.',
+    'Tried it on yours? Please tell us, whether it worked or not: ' + REPORT_URL]],
 ];
 
 function renderFaq() {
@@ -223,7 +188,16 @@ function renderFaq() {
     use.setAttribute('href', '#i-chev');
     chev.append(use);
     s.append(chev);
-    d.append(s, ...item[1].map(function (t) { const p = document.createElement('p'); p.textContent = t; return p; }));
+    d.append(s, ...item[1].map(function (t) {
+      const p = document.createElement('p');
+      const at = t.indexOf('https://');
+      if (at < 0) { p.textContent = t; return p; }
+      const a = document.createElement('a');
+      a.href = a.textContent = t.slice(at);
+      a.rel = 'noopener';
+      p.append(t.slice(0, at), a);
+      return p;
+    }));
     return d;
   }));
 }
@@ -284,7 +258,7 @@ function render(st) {
     document.getElementById('progress-fill').style.width = pct.toFixed(1) + '%';
     set('progress-text', tr.name + ' · ' + Math.floor(pct) + '% of ' + mib(tr.expected));
   }
-  activity(document.getElementById('summary'), (st.summary || []).slice(0, 8), 'Nothing yet. Activity shows up here once the camera has been on.');
+  activity(document.getElementById('summary'), (st.summary || []).slice(0, 8), 'Nothing yet.');
 
   const local = st.local || {};
   const backed = (local.uploaded || 0) + (local.duplicate || 0);
@@ -341,11 +315,11 @@ function lost() {
   document.getElementById('overview').className = 'hero tone-idle';
   document.getElementById('hero-icon').firstElementChild.setAttribute('href', '#i-warn');
   set('headline', "Can't reach EOS to Immich");
-  set('subline', 'Check that the server it runs on is on. This page reconnects by itself.');
+  set('subline', 'Check that the server is on. This page reconnects by itself.');
   document.getElementById('subline').hidden = false;
   document.getElementById('progress').hidden = true;
   document.getElementById('dot').className = 'dot dot-unknown';
-  set('presence-label', 'Camera status unknown');
+  set('presence-label', 'Camera unknown');
   set('presence-extra', '');
   document.getElementById('presence-hint').hidden = true;
 }

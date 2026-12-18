@@ -111,7 +111,7 @@ class Actions:
         saved.update(immich_url=url, immich_allow_http=url.startswith('http://'))
         config.save(self.data_dir, saved)
         self.status.update('immich', enabled=True)
-        self.status.event(f'Immich connection saved ({url}, Immich {version})', summary=True)
+        self.status.event('Connected to Immich', summary=True)
         self.request_sync()
         return {'ok': True, 'version': version, 'key_name': name,
                 'albums_allowed': 'all' in permissions or all(p in permissions for p in immich.ALBUM_PERMISSIONS)}

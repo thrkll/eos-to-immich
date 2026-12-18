@@ -285,8 +285,7 @@ class Watcher:
             if self.status is not None:
                 if attempts > 1:    # a real wake (the startup attempt often finds the camera off)
                     self.status.update('camera', state='missed')
-                    self.status.event("The camera woke up but couldn't be reached; "
-                                      'trying again at its next wake', summary=True)
+                    self.status.event("Couldn't connect to the camera. Will retry next time.", summary=True)
                 else:
                     self.status.update('camera', state='unknown')
         self.upload()
@@ -335,7 +334,7 @@ class Watcher:
         if self.status is not None:
             # last_wake: a real wake, not the camera's re-announcement after a session.
             self.status.update('camera', state='connecting', last_wake=self.status.clock())
-            self.status.event('Camera joined the Wi-Fi network', summary=True)
+            self.status.event('Camera is on', summary=True)
         self._wait_until(self.clock() + self.settle)
         self.handle_wake(self.attempts)
         return True

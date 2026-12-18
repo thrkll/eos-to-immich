@@ -489,7 +489,7 @@ def follow(camera, catalog, args, st, seen, after_new, min_free, clock=None, sle
         if got:
             total += got
             st.update('session', downloaded=st.snapshot()['session']['downloaded'] + got)
-            st.event(f'Copied {got} new file{"s" if got != 1 else ""} from the camera', summary=True)
+            st.event(f'{got} new file{"s" if got != 1 else ""} from the camera', summary=True)
             after_new()
             st.update('camera', state='watching')
     print(f'No new photos for {FOLLOW_QUIET:.0f} s; closing the session so the camera can sleep', flush=True)
@@ -659,8 +659,8 @@ def sync(args):
             if whole_card and backlog and catalog.get_meta('baseline') is None:
                 catalog.set_meta('baseline', backlog)
         st.event(f'Camera session finished: {downloaded} downloaded')
-        st.event(f'Copied {downloaded} new file{"s" if downloaded != 1 else ""} from the camera'
-                 if downloaded else 'Checked the camera: no new photos', summary=True)
+        st.event(f'{downloaded} new file{"s" if downloaded != 1 else ""} from the camera'
+                 if downloaded else 'No new photos on the camera', summary=True)
         print(f'Finished: {scanned} objects ({inspected} inspected, {cache_hits} known from '
               f'earlier sessions), {downloaded} downloaded, {skipped} already present'
               + (f', {len(marked)} already on the card at setup (not downloaded)' if baseline else ''),
@@ -946,8 +946,7 @@ def count_pass(args):
     finally:
         camera.close(graceful=ok)
     st.update('card', objects=objects, media=None, complete=True, as_of=time.time())
-    st.event(f'Camera connected: {objects:,} files and folders on the card. Choose on the setup '
-             'page what to do with them.', summary=True)
+    st.event('Camera connected', summary=True)
 
 
 def camera_pass(args):
@@ -1077,8 +1076,7 @@ def upload_pass(args):
         print(f'FAILED: Immich: {exc}', file=sys.stderr, flush=True)
         st.update('immich', state='error', last_pass=time.time(), last_error=str(exc))
         st.event(f'Immich upload failed: {exc}')
-        st.event("Couldn't upload to Immich; the files stay saved on the server and are "
-                 'tried again later', summary=True)
+        st.event("Couldn't reach Immich. Will retry.", summary=True)
         refresh_status(args)
         return False
     now = time.time()
@@ -1091,10 +1089,9 @@ def upload_pass(args):
     refresh_status(args)
     done = _backed_up(args) - before
     if done:
-        st.event(f'Backed up {done} file{"s" if done != 1 else ""} to Immich', summary=True)
+        st.event(f'{done} file{"s" if done != 1 else ""} backed up to Immich', summary=True)
     if failed:
-        st.event(f"{failed} file{'s' if failed != 1 else ''} couldn't be uploaded; "
-                 'tried again later', summary=True)
+        st.event(f"{failed} file{'s' if failed != 1 else ''} not uploaded. Will retry.", summary=True)
     return not failed
 
 

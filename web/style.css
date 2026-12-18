@@ -130,6 +130,7 @@ b { font-weight: 600; }
 details[open] > summary .chev { transform: rotate(180deg); }
 .faq details p { color: var(--muted); padding-bottom: 14px; max-width: 62ch; }
 .faq details p + p { margin-top: -6px; }
+.faq a { color: var(--brand); overflow-wrap: anywhere; }
 
 /* Technical */
 .tech summary { color: var(--muted); min-height: 24px; }

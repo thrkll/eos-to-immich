@@ -86,13 +86,12 @@
   function cameraWait(st) {
     const cam = st.camera;
     if (cam.state === 'connecting' || cam.state === 'scanning') {
-      return 'Camera found, connecting… If it asks whether to connect, choose OK on the camera.';
+      return 'Camera found. If it asks to connect, choose OK.';
     }
     if (cam.state === 'error' || cam.state === 'missed') {
-      return "The camera didn't accept the connection. Check that it is waiting for a smartphone, " +
-        'then switch it off and on to try again.';
+      return "The camera didn't accept. Make sure it is waiting for a smartphone, then switch it off and on.";
     }
-    return 'Waiting for the camera to appear on your network…';
+    return 'Waiting for the camera…';
   }
 
   function renderSetup(st) {
@@ -111,8 +110,8 @@
     if (!setup.paired) $('camera-wait-text').textContent = cameraWait(st);
     const objects = st.card.objects;
     $('backlog-size').textContent = objects
-      ? 'About ' + objects.toLocaleString() + ' files. The first backup can take a long time.'
-      : 'The first backup can take a long time.';
+      ? 'About ' + objects.toLocaleString() + ' files. The first backup can take a while.'
+      : 'The first backup can take a while.';
   }
 
   function renderSettings(st) {
@@ -138,11 +137,11 @@
     const ua = navigator.userAgent;
     let how;
     if (/iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) {
-      how = 'Tap Share, then “Add to Home Screen”. It opens like an app.';
+      how = 'Tap Share, then “Add to Home Screen”.';
     } else if (/Android/.test(ua)) {
-      how = 'Open the browser menu (⋮), then “Add to Home screen”. It opens like an app.';
+      how = 'Open the browser menu (⋮), then “Add to Home screen”.';
     } else {
-      how = 'Bookmark it with ' + (/Mac/.test(ua) ? '⌘D' : 'Ctrl+D') + ' to find it again.';
+      how = 'Bookmark it with ' + (/Mac/.test(ua) ? '⌘D' : 'Ctrl+D') + '.';
     }
     $('save-how').textContent = how;
   }

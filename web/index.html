@@ -153,7 +153,7 @@
       <div class="hero-text">
         <p class="kicker" id="setup-progress">Step 1 of 3</p>
         <h1>Set up automatic backup</h1>
-        <p>Photos from your camera go straight to Immich whenever the camera is on at home.</p>
+        <p>Your camera's photos go straight to Immich whenever it is on at home.</p>
       </div>
     </div>
   </section>
@@ -167,7 +167,7 @@
             <div class="field">
               <label for="immich-url">Immich address</label>
               <input id="immich-url" name="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="http://192.168.1.10:2283" aria-describedby="url-hint">
-              <p class="hint" id="url-hint">The address you open Immich at, with the port.</p>
+              <p class="hint" id="url-hint">Where you open Immich, including the port.</p>
             </div>
             <div class="field">
               <label for="immich-key">API key</label>
@@ -178,9 +178,9 @@
               <summary>Which permissions does the key need? <svg class="chev"><use href="#i-chev"/></svg></summary>
               <ul>
                 <li><code>asset.upload</code>, to upload your photos</li>
-                <li><code>album.read</code>, <code>album.create</code> and <code>albumAsset.create</code>, only for an album per day</li>
+                <li><code>album.read</code>, <code>album.create</code> and <code>albumAsset.create</code>, only for albums per day</li>
               </ul>
-              <p>It never needs permission to delete, change or download your photos.</p>
+              <p>It never needs to delete, change or download your photos.</p>
             </details>
             <p class="error" id="immich-error" role="alert" hidden></p>
             <button type="submit" id="immich-save" class="btn">Connect</button>
@@ -193,10 +193,10 @@
         <div class="step-body" id="body-camera">
           <ol class="howto-list">
             <li>On the camera, open the Wi-Fi function and choose <strong>Connect to smartphone</strong>.</li>
-            <li>Add a new device and join your <strong>home Wi-Fi</strong>. Phones you already paired are kept.</li>
+            <li>Add a device on your <strong>home Wi-Fi</strong>. Paired phones are kept.</li>
             <li>When the camera asks to connect to <strong>EOS-Immich</strong>, choose <strong>OK</strong>.</li>
           </ol>
-          <p class="waiting"><span class="spinner" aria-hidden="true"></span><span id="camera-wait-text">Waiting for the camera to appear on the network…</span></p>
+          <p class="waiting"><span class="spinner" aria-hidden="true"></span><span id="camera-wait-text">Waiting for the camera…</span></p>
         </div>
       </li>
 
@@ -207,18 +207,18 @@
             <fieldset class="group">
               <legend>Photos already on the card</legend>
               <label class="opt"><input type="radio" name="backlog" value="skip" checked><span><b>Only new photos</b><small>Start with the next photo you take.</small></span></label>
-              <label class="opt"><input type="radio" name="backlog" value="download"><span><b>Everything on the card</b><small id="backlog-size">The first backup can take a long time.</small></span></label>
+              <label class="opt"><input type="radio" name="backlog" value="download"><span><b>Everything on the card</b><small id="backlog-size">The first backup can take a while.</small></span></label>
             </fieldset>
             <fieldset class="group">
               <legend>Back up</legend>
               <label class="opt"><input type="checkbox" name="include" value="jpeg" checked><span><b>JPEG photos</b><small>Also HEIF on cameras that shoot it.</small></span></label>
-              <label class="opt"><input type="checkbox" name="include" value="raw" checked><span><b>RAW photos</b><small>With JPEG too, each shot appears twice in Immich.</small></span></label>
+              <label class="opt"><input type="checkbox" name="include" value="raw" checked><span><b>RAW photos</b><small>With JPEG too, each shot shows up twice in Immich.</small></span></label>
               <label class="opt"><input type="checkbox" name="include" value="video" checked><span><b>Videos</b></span></label>
             </fieldset>
             <fieldset class="group">
               <legend>Options</legend>
               <label class="opt"><input type="checkbox" name="immich_day_albums"><span><b>Album per day in Immich</b><small>Such as “2026-12-16”.</small></span></label>
-              <label class="opt"><input type="checkbox" name="delete_after_upload" checked><span><b>Free up space on this server</b><small>Remove the copy here once Immich has it. Nothing on the camera is deleted.</small></span></label>
+              <label class="opt"><input type="checkbox" name="delete_after_upload" checked><span><b>Free up space on this server</b><small>Delete the server's copy once Immich has it. The camera is never touched.</small></span></label>
             </fieldset>
             <p class="error" id="choices-error" role="alert" hidden></p>
             <button type="submit" id="choices-save" class="btn">Start backing up</button>
@@ -255,12 +255,12 @@
         <p class="error" id="set-immich-error" role="alert" hidden></p>
         <div class="actions"><button type="submit" class="btn" id="set-immich-save">Save</button><button type="button" class="btn-quiet" id="set-immich-cancel">Cancel</button></div>
       </form>
-      <label class="row"><span class="row-text"><b>Album per day</b><small>Needs the three album permissions on the key</small></span><input type="checkbox" class="switch" data-setting="immich_day_albums"></label>
+      <label class="row"><span class="row-text"><b>Album per day</b><small>Needs the album permissions on the API key</small></span><input type="checkbox" class="switch" data-setting="immich_day_albums"></label>
     </div>
 
     <h2 class="group-title">This server</h2>
     <div class="list">
-      <label class="row"><span class="row-text"><b>Free up space</b><small>Remove each copy here once Immich has it</small></span><input type="checkbox" class="switch" data-setting="delete_after_upload"></label>
+      <label class="row"><span class="row-text"><b>Free up space</b><small>Delete the server's copy once Immich has it</small></span><input type="checkbox" class="switch" data-setting="delete_after_upload"></label>
     </div>
 
     <h2 class="group-title">Display</h2>
@@ -274,7 +274,7 @@
     </div>
 
     <p class="toast" id="toast" role="status" aria-live="polite"></p>
-    <p class="note">No password: anyone on your home network can open this page and change these settings.</p>
+    <p class="note">No password: anyone on your home network can open this page and change settings.</p>
   </main>
 </div>
 
