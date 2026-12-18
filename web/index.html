@@ -21,6 +21,7 @@
   <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l1.5-2.5h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13.2" r="3.4" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="15" cy="7" r="2.3" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="17" r="2.3" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
   <symbol id="i-chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
 </svg>
 
@@ -50,7 +51,6 @@
       </div>
       <dl class="figures">
         <div><dt>Backed up to Immich</dt><dd id="stat-backed">–</dd></div>
-        <div><dt>Backed up today</dt><dd id="stat-today">–</dd></div>
         <div><dt>Waiting to upload</dt><dd id="stat-pending">–</dd></div>
         <div><dt>Free on this server</dt><dd id="stat-free">–</dd></div>
       </dl>
@@ -59,8 +59,14 @@
 
   <main class="wrap home">
     <section id="notices" class="notices" hidden>
-      <p id="notice-card" class="notice" role="status" hidden></p>
-      <p id="notice-clock" class="notice" role="status" hidden></p>
+      <div id="notice-card" class="notice" role="status" hidden>
+        <p id="notice-card-text"></p>
+        <button type="button" class="notice-x" data-dismiss="card" aria-label="Dismiss"><svg><use href="#i-x"/></svg></button>
+      </div>
+      <div id="notice-clock" class="notice" role="status" hidden>
+        <p id="notice-clock-text"></p>
+        <button type="button" class="notice-x" data-dismiss="clock" aria-label="Dismiss"><svg><use href="#i-x"/></svg></button>
+      </div>
     </section>
 
     <section id="save-page" class="save" hidden>
@@ -70,32 +76,36 @@
     </section>
 
     <div class="cols">
-      <section id="camera-panel" class="panel" hidden>
-        <h2 id="camera-name">Camera</h2>
-        <div id="card-row" hidden>
-          <p class="row-label"><span>Memory card</span><span id="card-space"></span></p>
-          <div class="meter"><div id="card-fill" class="meter-fill"></div></div>
-        </div>
-        <dl class="facts">
-          <div id="fact-last" hidden><dt>Last photo</dt><dd id="last-photo"></dd></div>
-          <div id="fact-speed" hidden><dt>Transfer speed</dt><dd id="stat-speed"></dd></div>
-        </dl>
-      </section>
-
-      <section class="panel">
+      <section id="activity-panel" class="panel">
         <h2>Recent activity</h2>
         <ol id="summary" class="feed"></ol>
       </section>
-    </div>
 
-    <section class="panel">
-      <h2>How it works</h2>
-      <ol class="how">
-        <li><span class="step-n">1</span><span>Switch the camera on within reach of the Wi-Fi network this server is on.</span></li>
-        <li><span class="step-n">2</span><span>New photos are copied within seconds, also while you keep shooting.</span></li>
-        <li><span class="step-n">3</span><span>They appear in Immich. Nothing on the camera is changed.</span></li>
-      </ol>
-    </section>
+      <div id="side" class="side">
+        <section id="camera-panel" class="panel" hidden>
+          <h2 id="camera-name">Camera</h2>
+          <div id="card-row" hidden>
+            <p class="row-label"><span>Memory card</span><span id="card-space"></span></p>
+            <div class="meter"><div id="card-fill" class="meter-fill"></div></div>
+          </div>
+          <dl class="facts">
+            <div id="fact-last" hidden><dt>Last photo</dt><dd id="last-photo"></dd></div>
+            <div id="fact-today" hidden><dt>Backed up today</dt><dd id="stat-today"></dd></div>
+            <div id="fact-size" hidden><dt>Backed up in total</dt><dd id="stat-size"></dd></div>
+            <div id="fact-speed" hidden><dt>Transfer speed</dt><dd id="stat-speed"></dd></div>
+          </dl>
+        </section>
+
+        <section class="panel">
+          <h2>How it works</h2>
+          <ol class="how">
+            <li><span class="step-n">1</span><span>Switch the camera on within reach of the Wi&#8209;Fi network this server is on.</span></li>
+            <li><span class="step-n">2</span><span>New photos are copied within seconds, also while you keep shooting.</span></li>
+            <li><span class="step-n">3</span><span>They appear in Immich. Nothing on the camera is changed.</span></li>
+          </ol>
+        </section>
+      </div>
+    </div>
 
     <section class="panel faq" id="faq">
       <h2>Questions</h2>
@@ -144,7 +154,6 @@
             <dt>Uploaded</dt><dd id="local-uploaded">–</dd>
             <dt>Already in Immich</dt><dd id="local-duplicate">–</dd>
             <dt>Failed, will retry</dt><dd id="local-failed">–</dd>
-            <dt>Backed up in total</dt><dd id="stat-size">–</dd>
             <dt>By type</dt><dd id="stat-kinds">–</dd>
           </dl>
         </section>

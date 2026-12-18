@@ -74,6 +74,39 @@ function clockSkew(offset) {
   return Math.abs(residual) >= 120 ? Math.round(residual / 60) : null;
 }
 
+// Dismissed notices, kept in this browser only.
+function dismissed(name) {
+  try { return localStorage.getItem('eos-dismiss-' + name); } catch (e) { return null; }
+}
+function forget(name) {
+  try { localStorage.removeItem('eos-dismiss-' + name); } catch (e) { /* storage unavailable */ }
+}
+document.addEventListener('click', function (event) {
+  const button = event.target.closest('[data-dismiss]');
+  if (!button) return;
+  const name = button.dataset.dismiss;
+  try { localStorage.setItem('eos-dismiss-' + name, name === 'clock' ? String(window.eosSkew) : '1'); } catch (e) { /* ignore */ }
+  button.closest('.notice').hidden = true;
+  const notices = document.getElementById('notices');
+  notices.hidden = !notices.querySelector('.notice:not([hidden])');
+});
+
+// Desktop: the activity list shows as many entries as fit beside the right-hand column.
+const wide = window.matchMedia('(min-width: 860px)');
+function fitActivity() {
+  const panel = document.getElementById('activity-panel');
+  const side = document.getElementById('side');
+  const items = panel.querySelectorAll('#summary li');
+  items.forEach(function (li, i) { li.hidden = !wide.matches && i >= 8; });
+  panel.style.minHeight = '';
+  if (!wide.matches || panel.offsetParent === null) return;
+  const target = side.offsetHeight;
+  for (let i = items.length - 1; i > 0 && panel.offsetHeight > target; i--) items[i].hidden = true;
+  panel.style.minHeight = target + 'px';
+}
+wide.addEventListener('change', fitActivity);
+window.addEventListener('resize', fitActivity);
+
 // Camera, card and statistics: each line shows only if this camera reports it.
 function renderCamera(st) {
   const cam = st.camera, card = st.card, stats = st.stats || {};
@@ -92,8 +125,10 @@ function renderCamera(st) {
   const last = captureTime(stats.last_capture);
   show('fact-last', !!last);
   if (last) set('last-photo', last);
-  set('stat-today', stats.today === null || stats.today === undefined ? '–' : stats.today ? plural(stats.today, 'file') : 'None');
-  set('stat-size', stats.bytes > 0 ? size(stats.bytes) : '–');
+  show('fact-today', stats.today !== null && stats.today !== undefined);
+  set('stat-today', stats.today ? plural(stats.today, 'file') : 'None');
+  show('fact-size', stats.bytes > 0);
+  if (stats.bytes > 0) set('stat-size', size(stats.bytes));
   const kinds = stats.kinds || {};
   const parts = [['jpeg', 'JPEG'], ['raw', 'RAW'], ['video', 'Video']]
     .filter(function (k) { return kinds[k[0]]; })
@@ -101,20 +136,28 @@ function renderCamera(st) {
   set('stat-kinds', parts.join(' · ') || '–');
   show('fact-speed', stats.speed > 0);
   if (stats.speed > 0) set('stat-speed', (stats.speed / 1e6).toFixed(1) + ' MB/s');
-  show('camera-panel', !!name || hasCard || !!last);
+  show('camera-panel', !!name || hasCard || !!last || stats.bytes > 0);
 
-  show('notice-card', hasCard && low);
-  if (hasCard && low) {
-    set('notice-card', 'The camera\u2019s memory card is almost full (' + size(card.free) +
+  // Notices. A dismissed one stays hidden until its situation changes: the card was
+  // cleared and filled up again, or the clock error changed by two minutes or more.
+  const skew = clockSkew(cam.clock_offset);
+  if (!(hasCard && low)) forget('card');
+  if (skew === null) forget('clock');
+  const dismissedSkew = dismissed('clock');
+  const showCard = hasCard && low && dismissed('card') === null;
+  const showClock = skew !== null && (dismissedSkew === null || Math.abs(skew - Number(dismissedSkew)) >= 2);
+  show('notice-card', showCard);
+  if (showCard) {
+    set('notice-card-text', 'The camera\u2019s memory card is almost full (' + size(card.free) +
         ' left). Check that your photos are in Immich, then format the card in the camera.');
   }
-  const skew = clockSkew(cam.clock_offset);
-  show('notice-clock', skew !== null);
-  if (skew !== null) {
-    set('notice-clock', 'The camera\u2019s clock is about ' + Math.abs(skew) + ' min ' + (skew > 0 ? 'fast' : 'slow') +
+  show('notice-clock', showClock);
+  if (showClock) {
+    set('notice-clock-text', 'The camera\u2019s clock is about ' + Math.abs(skew) + ' min ' + (skew > 0 ? 'fast' : 'slow') +
         ', so photos get a slightly wrong time. Set the time in the camera\u2019s menu.');
   }
-  show('notices', (hasCard && low) || skew !== null);
+  show('notices', showCard || showClock);
+  window.eosSkew = skew;
 
   set('camera-firmware', cam.firmware || '–');   // raw, e.g. '3-1.0.3'
   set('camera-clock', cam.clock_offset === null || cam.clock_offset === undefined ? '–'
@@ -336,7 +379,7 @@ function render(st) {
     document.getElementById('progress-fill').style.width = pct.toFixed(1) + '%';
     set('progress-text', tr.name + ' · ' + Math.floor(pct) + '% of ' + mib(tr.expected));
   }
-  activity(document.getElementById('summary'), (st.summary || []).slice(0, 8), 'Nothing yet.');
+  activity(document.getElementById('summary'), st.summary || [], 'Nothing yet.');
 
   const local = st.local || {};
   const backed = (local.uploaded || 0) + (local.duplicate || 0);
@@ -355,6 +398,7 @@ function render(st) {
   set('camera-next', cam.next_attempt ? 'in ' + Math.max(0, Math.round(cam.next_attempt - now)) + ' s' : '–');
   set('camera-error', cam.last_error || 'none');
   renderCamera(st);
+  fitActivity();
   set('camera-model', cam.model || '–');
   set('camera-services', (cam.services || []).join(', ') || '–');
   const card = st.card;
