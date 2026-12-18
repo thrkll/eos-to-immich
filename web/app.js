@@ -125,7 +125,7 @@ function overview(st) {
   }
   if (!local) return {tone: 'idle', title: 'Starting…', line: ''};
   if (!cam.last_success && !local.staged) {
-    return {tone: 'idle', title: 'Waiting for the camera', line: 'Switch it on at home'};
+    return {tone: 'idle', title: 'Waiting for the camera', line: 'Switch it on near the Wi-Fi this server is on'};
   }
   return {tone: 'ok', title: im.enabled ? 'All photos backed up' : 'All photos saved', line: ''};
 }
@@ -152,15 +152,15 @@ const HERO_ICON = {ok: 'i-check', busy: 'i-sync', warn: 'i-warn', idle: 'i-camer
 const REPORT_URL = 'https://github.com/thrkll/eos-to-immich/issues';
 const FAQ = [
   ['Do I have to keep the camera on?',
-   ['No. Switch it on at home and new photos arrive in Immich a few seconds later, also while you keep shooting. About a minute after your last photo, the camera is left alone to switch off as usual.']],
+   ['No. Switch it on within reach of the Wi-Fi network this server is on, and new photos arrive in Immich a few seconds later, also while you keep shooting. About a minute after your last photo, the camera is left alone to switch off as usual.']],
   ['Can I delete photos from the memory card?',
    ['Yes, once they are in Immich. EOS to Immich never deletes or changes anything on the card, so if in doubt, check Immich first.']],
   ['What happens when I am away from home?',
-   ['Nothing. Your photos stay on the card and are backed up when you are home and switch the camera on.']],
+   ['Nothing. Your photos stay on the card and are backed up once you switch the camera on within reach of this server\u2019s Wi-Fi again.']],
   ['Does it drain the battery?',
    ['Barely. It never wakes the camera. While the camera is on it checks for new photos every few seconds, and it stops a minute after your last photo so the camera can sleep.']],
   ['Can I still use the Canon app on my phone?',
-   ['Yes. Your phone keeps its own pairing. The camera talks to one at a time, so afterwards let it join your home Wi-Fi again.']],
+   ['Yes. Your phone keeps its own pairing. The camera talks to one at a time, so afterwards let it join this server\u2019s Wi-Fi network again.']],
   ['Where do my photos end up?',
    ['In the Immich account the API key belongs to, as the original files with all their details. With \u201cAlbum per day\u201d, also in an album for each day.']],
   ['Do my photos leave my home?',
