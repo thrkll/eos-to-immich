@@ -58,8 +58,15 @@
     document.querySelector('[data-setting=delete_after_upload]').checked = deleting;
     document.querySelectorAll('[data-setting]').forEach((b) => { b.disabled = fixed.includes(b.dataset.setting); });
     $('set-url').textContent = s.immich_url || 'Not connected';
+    window.eosClock24 = typeof s.clock_24h === 'boolean' ? s.clock_24h : null;
+    $('set-clock').checked = window.eosClock24 === null ? !uses12h() : window.eosClock24;
+    $('set-clock').disabled = fixed.includes('clock_24h');
     $('set-url-input').value = s.immich_url || '';
     $('set-immich-change').hidden = fixed.includes('immich_url');
+  }
+
+  function uses12h() {
+    return !!new Intl.DateTimeFormat([], {hour: 'numeric'}).resolvedOptions().hour12;
   }
 
   function stepState(id, state) {
@@ -220,6 +227,9 @@
   document.querySelectorAll('[data-setting]').forEach((box) => box.addEventListener('change', () => {
     saveSetting({[box.dataset.setting]: box.checked}, box);
   }));
+  $('set-clock').addEventListener('change', (ev) => {
+    saveSetting({clock_24h: ev.target.checked}, ev.target);
+  });
   $('set-immich-change').addEventListener('click', () => {
     show('set-immich-form', true);
     show('set-immich-change', false);

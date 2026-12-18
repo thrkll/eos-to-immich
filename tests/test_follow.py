@@ -1,6 +1,7 @@
 """Simulated tests: keeping the session open after a watch-mode sync (fake camera, fake clock)."""
 import os
 import sys
+import socket
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -113,6 +114,21 @@ class FollowTests(CameraTestCase):
         self.assertIn('Camera stopped answering', out)
         self.assertEqual(len(list(self.output.rglob('*.*'))), 3)   # the sync's files are kept
         self.assertNotIn(0x1003, fake.opcodes)                  # no CloseSession to a gone camera
+
+    def test_camera_closing_the_event_channel_ends_the_session(self):
+        fake = FakeCamera(sample_objects())
+        clock = Clock({2: lambda: fake.evt.shutdown(socket.SHUT_RDWR)})
+        out, _ = self.run_follow(fake, clock)
+        self.assertIn('Camera stopped answering (the camera closed the connection)', out)
+        self.assertNotIn(0x1003, fake.opcodes)
+        self.assertLess(clock.now, 15)
+
+    def test_data_on_the_event_channel_is_logged_and_following_continues(self):
+        fake = FakeCamera(sample_objects())
+        clock = Clock({1: lambda: fake.evt.sendall(b'\x0c\x00\x00\x00\x08\x00\x00\x00abcd')})
+        out, _ = self.run_follow(fake, clock)
+        self.assertIn('Camera sent on the event channel: 0c00000008000000', out)
+        self.assertIn('No new photos for 60 s', out)
 
 
 if __name__ == '__main__':

@@ -15,7 +15,7 @@ from dashboard import ActionError
 KEY_FILE = 'immich-api-key'
 # Settings the page may change. 'output' is left to the command line or the
 # container's volume, where it belongs.
-PAGE_SETTINGS = ('include', 'immich_day_albums', 'delete_after_upload', 'backlog')
+PAGE_SETTINGS = ('include', 'immich_day_albums', 'delete_after_upload', 'backlog', 'clock_24h')
 
 
 def normalise_url(text):

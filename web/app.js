@@ -50,16 +50,24 @@ function size(bytes) {
 // Times are relative to the server's clock, so a skewed browser clock does not matter.
 function since(t, now) {
   const s = Math.max(0, Math.round(now - t));
-  if (s < 60) return 'just now';
+  if (s < 5) return 'just now';
+  if (s < 60) return s + ' s ago';
   if (s < 3600) return Math.round(s / 60) + ' min ago';
   if (s < 86400) return Math.round(s / 3600) + ' h ago';
   const d = Math.round(s / 86400);
   return d === 1 ? 'yesterday' : d + ' days ago';
 }
 
+// The 24-hour clock setting (null: the browser's own choice). Set by setup.js.
+window.eosClock24 = null;
+function clockOptions(extra) {
+  const o = Object.assign({}, extra);
+  if (window.eosClock24 !== null) o.hour12 = !window.eosClock24;
+  return o;
+}
 function ago(t, now) {
   if (t === null || t === undefined) return 'never';
-  return since(t, now) + ' (' + new Date(t * 1000).toLocaleString() + ')';
+  return since(t, now) + ' (' + new Date(t * 1000).toLocaleString([], clockOptions()) + ')';
 }
 
 // What the page can observe is the camera's presence on the Wi-Fi network (its SSDP
@@ -125,11 +133,11 @@ function overview(st) {
   }
   if (im.enabled && im.state === 'error') {
     return {tone: 'warn', title: "Can't upload to Immich",
-            line: 'The photos are safe on the server and are uploaded when Immich is reachable again'};
+            line: 'The photos are safe on this server and are uploaded once Immich is back'};
   }
   if (cam.state === 'missed') {
     return {tone: 'warn', title: "Couldn't copy from the camera",
-            line: 'New photos are copied the next time it joins the network. If this keeps happening, check the camera is still paired'};
+            line: 'New photos are copied next time. If this keeps happening, check that the camera is still paired'};
   }
   if (im.enabled && pending) {
     return {tone: 'warn', title: plural(pending, 'file') + ' waiting to upload to Immich',
@@ -143,14 +151,14 @@ function overview(st) {
     return {tone: 'ok', title: 'Up to date: all new photos from the camera are ' + done, line: ''};
   }
   return {tone: 'ok', title: 'All photos copied so far are ' + done,
-          line: 'New photos are copied the next time the camera joins the Wi-Fi network'};
+          line: 'New photos are copied the next time the camera is on'};
 }
 
 // Camera indicator: colour plus words (the colour alone is not the message).
 function presence(st) {
   const cam = st.camera, now = st.now;
   const net = network(st);
-  const joinHint = 'After switching the camera on or waking it, it usually takes 10–15 seconds to join the network.';
+  const joinHint = 'After switching the camera on, it takes about 15 seconds to join the network.';
   if (cam.state === 'connecting') return {dot: 'busy', label: 'Camera on Wi-Fi, connecting', extra: '', hint: ''};
   if (cam.state === 'cooldown') return {dot: 'busy', label: 'Camera on Wi-Fi, retrying the connection', extra: '', hint: ''};
   if (cam.state === 'scanning') return {dot: 'busy', label: 'Connected, checking for new photos', extra: '', hint: ''};
@@ -166,10 +174,10 @@ function presence(st) {
   }
   if (net.why === 'silent') {
     return {dot: 'off', label: 'Camera not heard from for ' + since(cam.last_alive, now).replace(' ago', ''),
-            extra: synced, hint: 'It is probably off, asleep or out of range. ' + joinHint};
+            extra: synced, hint: 'Probably off or out of range. ' + joinHint};
   }
   return {dot: 'off', label: 'Camera not on Wi-Fi', extra: [cam.last_byebye ? 'left ' + since(cam.last_byebye, now) : '', synced].filter(Boolean).join(', '),
-          hint: 'Off, asleep or out of range. ' + joinHint};
+          hint: 'Off or out of range. ' + joinHint};
 }
 
 const HERO_ICON = {ok: 'i-check', busy: 'i-sync', warn: 'i-warn', idle: 'i-camera'};
@@ -191,6 +199,10 @@ const FAQ = [
    ['In the Immich account the API key belongs to, as the original files with all their details: date, camera settings and location if recorded. With \u201cAlbum per day\u201d, also in an album for each day.']],
   ['Do my photos leave my home?',
    ['Only to your own Immich server. There is no cloud service in between.']],
+  ['Why is a photo in the wrong day\u2019s album?',
+   ['Photos are dated by the camera\u2019s own clock, just as Immich would show them from the memory card. If the camera\u2019s clock is off, a photo taken just before midnight can land on the next day. Set the date and time in the camera\u2019s menu to fix it for new photos.']],
+  ['Does opening this page wake the camera?',
+   ['No. The page only shows what EOS to Immich last saw. It never contacts the camera, so you can keep it open.']],
   ['Why does it take a few seconds after switching on?',
    ['The camera first joins your Wi-Fi network, which usually takes 10 to 15 seconds. Then copying starts.']],
   ['What if Immich or this server is off?',
@@ -220,8 +232,8 @@ function activity(list, events, empty) {
   list.replaceChildren(...events.map(function (e) {
     const li = document.createElement('li');
     const time = document.createElement('time');
-    time.textContent = new Date(e.time * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-    time.title = new Date(e.time * 1000).toLocaleString();
+    time.textContent = new Date(e.time * 1000).toLocaleTimeString([], clockOptions({hour: '2-digit', minute: '2-digit'}));
+    time.title = new Date(e.time * 1000).toLocaleString([], clockOptions());
     const text = document.createElement('span');
     text.textContent = e.text;
     li.append(time, text);
@@ -321,18 +333,33 @@ function render(st) {
 }
 
 let lastStatus = null;
+let failures = 0;
+const LOST_AFTER = 3;      // failed polls in a row before saying so (one can fail in passing)
+
+// The server can't be reached: replace the status instead of showing stale "Connected".
+function lost() {
+  document.getElementById('overview').className = 'hero tone-idle';
+  document.getElementById('hero-icon').firstElementChild.setAttribute('href', '#i-warn');
+  set('headline', "Can't reach EOS to Immich");
+  set('subline', 'Check that the server it runs on is on. This page reconnects by itself.');
+  document.getElementById('subline').hidden = false;
+  document.getElementById('progress').hidden = true;
+  document.getElementById('dot').className = 'dot dot-unknown';
+  set('presence-label', 'Camera status unknown');
+  set('presence-extra', '');
+  document.getElementById('presence-hint').hidden = true;
+}
 
 async function poll() {
-  const conn = document.getElementById('conn');
   try {
     const res = await fetch('/status.json', {cache: 'no-store'});
     if (!res.ok) throw new Error('HTTP ' + res.status);
     lastStatus = await res.json();
+    failures = 0;
     render(lastStatus);
-    conn.hidden = true;
   } catch (err) {
-    conn.textContent = "Can't reach the backup service right now. What you see may be out of date.";
-    conn.hidden = false;
+    failures += 1;
+    if (failures >= LOST_AFTER) lost();
   }
 }
 

@@ -49,16 +49,14 @@
         <p id="presence-hint" class="hero-hint" hidden></p>
       </div>
       <dl class="figures">
-        <div><dt>Backed up</dt><dd id="stat-backed">–</dd></div>
-        <div><dt>Waiting</dt><dd id="stat-pending">–</dd></div>
-        <div><dt>Free space</dt><dd id="stat-free">–</dd></div>
+        <div><dt>Backed up to Immich</dt><dd id="stat-backed">–</dd></div>
+        <div><dt>Waiting to upload</dt><dd id="stat-pending">–</dd></div>
+        <div><dt>Free on this server</dt><dd id="stat-free">–</dd></div>
       </dl>
     </div>
   </section>
 
   <main class="wrap">
-    <p id="conn" class="alert" hidden></p>
-
     <div class="cols">
       <section class="panel">
         <h2>Recent activity</h2>
@@ -75,9 +73,9 @@
         <section class="panel">
           <h2>How it works</h2>
           <ol class="how">
-            <li><svg><use href="#i-camera"/></svg><span>Switch the camera on at home, or half-press the shutter button.</span></li>
-            <li><svg><use href="#i-sync"/></svg><span>New photos are copied within seconds, also while you keep shooting.</span></li>
-            <li><svg><use href="#i-check"/></svg><span>They appear in Immich. Nothing on the camera is changed.</span></li>
+            <li><span class="step-n">1</span><span>Switch the camera on at home.</span></li>
+            <li><span class="step-n">2</span><span>New photos are copied within seconds, also while you keep shooting.</span></li>
+            <li><span class="step-n">3</span><span>They appear in Immich. Nothing on the camera is changed.</span></li>
           </ol>
         </section>
       </div>
@@ -265,6 +263,11 @@
       <label class="row"><span class="row-text"><b>Free up space</b><small>Remove each copy here once Immich has it</small></span><input type="checkbox" class="switch" data-setting="delete_after_upload"></label>
     </div>
 
+    <h2 class="group-title">Display</h2>
+    <div class="list">
+      <label class="row"><span class="row-text"><b>24-hour clock</b><small>Only for times on this page. Your photos and Immich are not affected.</small></span><input type="checkbox" class="switch" id="set-clock"></label>
+    </div>
+
     <h2 class="group-title">Camera</h2>
     <div class="list">
       <div class="row"><span class="row-text"><b>Address</b><small id="set-camera">–</small></span></div>
@@ -275,6 +278,6 @@
   </main>
 </div>
 
-<footer class="foot">EOS to Immich · Opening this page never contacts the camera.</footer>
+<footer class="foot">EOS to Immich</footer>
 </body>
 </html>

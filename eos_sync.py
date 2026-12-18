@@ -7,6 +7,7 @@ import io
 import json
 import os
 import random
+import select
 import shutil
 import signal
 import socket
@@ -246,6 +247,14 @@ class Camera:
             else:
                 raise ValueError(f'Unexpected packet type {kind}')
 
+    def event_signal(self):
+        """Without blocking: 'closed' if the camera closed the event channel, the bytes it
+        sent there if any, else None. Reads only what the camera already sent."""
+        if self.evt is None or not select.select([self.evt], [], [], 0)[0]:
+            return None
+        data = self.evt.recv(4096)
+        return data if data else 'closed'
+
     def close(self, graceful=True):
         try:
             if self.opened and graceful:
@@ -445,6 +454,12 @@ def follow(camera, catalog, args, st, seen, after_new, min_free, clock=None, sle
     quiet_until, total = clock() + FOLLOW_QUIET, 0
     while clock() < quiet_until:
         sleep(FOLLOW_INTERVAL)
+        notice = camera.event_signal()
+        if notice == 'closed':
+            raise ConnectionError('the camera closed the connection')
+        if notice:
+            # Not seen on the 80D so far; logged to learn what other bodies send.
+            print(f'Camera sent on the event channel: {notice[:64].hex()}', flush=True)
         new = []
         for storage in uints(camera.op(0x1004)):
             handles = set(uints(camera.op(0x1007, storage, 0, 0)))

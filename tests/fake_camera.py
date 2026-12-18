@@ -48,6 +48,7 @@ class FakeCamera:
         self.objects, self.storage = objects, storage
         self.faults = faults or {}  # (opcode, handle-or-None) -> fault name
         self.reject = reject
+        self.evt = None         # event channel, for tests that close it or send on it
         self.busy = 0           # OpenSession answers Device Busy this many times first
         self.init_command = self.init_event = None
         self.ops = []           # (opcode, tx, params)
@@ -109,6 +110,7 @@ class FakeCamera:
             evt.settimeout(10)
             _, _, self.init_event = self._read_packet(evt)
             evt.sendall(pack(4))
+            self.evt = evt
             while True:
                 kind, body, raw = self._read_packet(cmd)
                 if kind is None:
