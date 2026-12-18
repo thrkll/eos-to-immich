@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read-only Canon EOS PTP/IP downloader with optional Immich upload. Python 3.9+."""
 import argparse
+import datetime
 import errno
 import hashlib
 import io
@@ -265,6 +266,63 @@ class Camera:
                     sock.close()
 
 
+def _u16_array(data, offset):
+    count, = struct.unpack_from('<I', data, offset)
+    offset += 4
+    return set(struct.unpack_from(f'<{count}H', data, offset)), offset + 2 * count
+
+
+def device_info(data):
+    """Manufacturer, model, firmware version and supported operations from a DeviceInfo
+    dataset. The serial number that follows is deliberately not read."""
+    offset = 8
+    _, offset = ptp_string(data, offset)                 # vendor extension description
+    offset += 2                                           # functional mode
+    operations, offset = _u16_array(data, offset)
+    for _ in range(4):                                    # events, properties, capture/image formats
+        _, offset = _u16_array(data, offset)
+    manufacturer, offset = ptp_string(data, offset)
+    model, offset = ptp_string(data, offset)
+    version, _ = ptp_string(data, offset)
+    return {'manufacturer': manufacturer or None, 'model': model or None,
+            'firmware': version or None, 'operations': operations}
+
+
+def storage_info(data):
+    """Capacity and free space in bytes from a StorageInfo dataset (None when unreported)."""
+    capacity, free = struct.unpack_from('<QQ', data, 6)
+    unknown = 0xFFFFFFFFFFFFFFFF
+    return {'capacity': None if capacity in (0, unknown) else capacity,
+            'free': None if free == unknown else free}
+
+
+def camera_details(camera):
+    """Optional details (model, firmware, card space): whatever this camera answers.
+
+    Each query runs only if the camera lists it as supported, and any refusal or odd
+    answer just leaves that detail out; it never ends the session. A camera that does
+    not answer at all raises as for any other operation."""
+    details, operations = {}, None
+    try:
+        info = device_info(camera.op(0x1001))
+        operations = info.pop('operations')
+        details.update({k: v for k, v in info.items() if v})
+    except (PTPError, ValueError, struct.error):
+        pass
+    if operations is None or 0x1005 in operations:
+        cards = []
+        try:
+            for storage in uints(camera.op(0x1004)):
+                cards.append(storage_info(camera.op(0x1005, storage)))
+        except (PTPError, ValueError, struct.error):
+            cards = []
+        known = [c for c in cards if c['capacity'] and c['free'] is not None]
+        if known:
+            details['card_capacity'] = sum(c['capacity'] for c in known)
+            details['card_free'] = sum(c['free'] for c in known)
+    return details
+
+
 def uints(data):
     count, = struct.unpack_from('<I', data)
     if len(data) != 4 + count * 4:
@@ -420,6 +478,8 @@ def fetch(camera, catalog, args, st, storage, handle, info, min_free):
               f'saved this original as {path.name}', flush=True)
     print(f'Saved {path} ({elapsed:.1f}s, {size / 1048576 / max(elapsed, .001):.2f} MiB/s)', flush=True)
     st.event(f'Downloaded {name} ({size / 1048576:.1f} MiB)')
+    if size >= 1024 * 1024 and elapsed > 0:      # small files say little about speed
+        st.update('stats', speed=size / elapsed)
     return 'downloaded'
 
 
@@ -433,6 +493,19 @@ def wanted(name, size, args):
     if '/' in name or '\\' in name or name in ('.', '..'):
         raise ValueError('Unsafe camera filename')
     return True
+
+
+def clock_offset(capture_date, seen_at):
+    """Camera clock minus UTC, in seconds, from a shot that appeared at seen_at (epoch).
+
+    The camera records local time without a zone, so this includes its time zone; the
+    page compares it with the browser's zone. Only shots seen while connected are
+    used: they were taken at most a few seconds before seen_at. None if unparseable."""
+    try:
+        taken = datetime.datetime.strptime(capture_date[:15], '%Y%m%dT%H%M%S')
+    except (TypeError, ValueError):
+        return None
+    return round(taken.replace(tzinfo=datetime.timezone.utc).timestamp() - seen_at)
 
 
 def follow(camera, catalog, args, st, seen, after_new, min_free, clock=None, sleep=None):
@@ -459,7 +532,7 @@ def follow(camera, catalog, args, st, seen, after_new, min_free, clock=None, sle
         if notice:
             # Not seen on the 80D so far; logged to learn what other bodies send.
             print(f'Camera sent on the event channel: {notice[:64].hex()}', flush=True)
-        new = []
+        new, seen_at = [], time.time()
         for storage in uints(camera.op(0x1004)):
             handles = set(uints(camera.op(0x1007, storage, 0, 0)))
             before = seen.get(storage)
@@ -485,6 +558,9 @@ def follow(camera, catalog, args, st, seen, after_new, min_free, clock=None, sle
             if result == 'low_disk':
                 return total + got, True
             got += result == 'downloaded'
+            offset = clock_offset(date, seen_at)
+            if offset is not None:
+                st.update('camera', clock_offset=offset)
         if got:
             total += got
             st.update('session', downloaded=st.snapshot()['session']['downloaded'] + got)
@@ -508,6 +584,7 @@ def sync(args):
     matched = False
     cache_failed = False           # a cached handle described a different object
     types = Counter()              # file extensions seen this session (compatibility report)
+    details = {}                   # optional camera details (camera_details)
     error = None
     try:
         if catalog is not None and backlog_choice_needed(catalog, args):
@@ -518,9 +595,13 @@ def sync(args):
         st.update('camera', state='connecting', last_session=time.time())
         st.replace('session', {'downloaded': 0, 'present': 0})
         camera.connect()
-        if camera.camera_name:
-            print(f'Connected to "{camera.camera_name}"', flush=True)
-        st.update('camera', state='scanning', model=camera.camera_name)
+        details = camera_details(camera)
+        name = details.get('model') or camera.camera_name
+        if name:
+            print(f'Connected to {name}' + (f' (firmware {details["firmware"]})' if details.get('firmware') else ''),
+                  flush=True)
+        st.update('camera', state='scanning', model=name, firmware=details.get('firmware'))
+        st.update('card', capacity=details.get('card_capacity'), free=details.get('card_free'))
 
         def inspect(handle):
             nonlocal inspected
@@ -645,8 +726,10 @@ def sync(args):
         whole_card = not (args.limit or args.file or low_disk)
         if not args.file:
             other = {k: v for k, v in types.items() if k not in MEDIA}
+            card = st.snapshot()['card']
             st.replace('card', {'objects': objects, 'media': media, 'complete': whole_card,
-                                'as_of': time.time(), 'other': other})
+                                'as_of': time.time(), 'other': other,
+                                'capacity': card.get('capacity'), 'free': card.get('free')})
             if other:
                 print('Not copied (file type not supported): '
                       + ', '.join(f'{v} {k}' for k, v in sorted(other.items())), flush=True)
@@ -680,7 +763,8 @@ def sync(args):
         error = f'{type(exc).__name__}: {exc}'
         raise
     finally:
-        fields = {'camera_name': camera.camera_name,
+        fields = {'camera_name': camera.camera_name, 'model': details.get('model'),
+                  'firmware': details.get('firmware'), 'card_space_reported': 'card_free' in details,
                   'last_session': 'ok' if completed else 'failed', 'last_error': error}
         if types and not (args.limit or args.file):
             fields['extensions'] = dict(types)
@@ -875,8 +959,15 @@ def refresh_status(args):
         catalog = Catalog(Path(args.data_dir) / STATE_FILE)
         try:
             st.replace('local', catalog.counts())
+            midnight = datetime.datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+            stats = catalog.stats(midnight.astimezone(datetime.timezone.utc).isoformat(timespec='seconds'))
         finally:
             catalog.close()
+        kinds = {}
+        for ext, n in stats.pop('extensions').items():
+            kind = next((k for k, exts in KINDS.items() if '.' + ext in exts), 'other')
+            kinds[kind] = kinds.get(kind, 0) + n
+        st.update('stats', kinds=kinds, **stats)
     except (OSError, sqlite3.Error):
         pass
     try:

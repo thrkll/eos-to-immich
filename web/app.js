@@ -38,13 +38,91 @@ function count(value) {
   return value === null || value === undefined ? 'unknown' : value.toLocaleString();
 }
 
+// Decimal units, as cameras, cards and most file browsers show them.
 function mib(bytes) {
-  return (bytes / 1048576).toFixed(1) + ' MiB';
+  return (bytes / 1e6).toFixed(1) + ' MB';
 }
 
 function size(bytes) {
   if (bytes === null || bytes === undefined) return 'unknown';
-  return bytes >= 1073741824 ? (bytes / 1073741824).toFixed(1) + ' GiB' : mib(bytes);
+  return bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + ' GB' : mib(bytes);
+}
+
+function show(id, on) {
+  document.getElementById(id).hidden = !on;
+}
+
+// A capture date as the camera wrote it ('20261218T015325'), in the camera's own time.
+function captureTime(text) {
+  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})/.exec(text || '');
+  if (!m) return null;
+  const d = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+  const today = new Date();
+  const time = d.toLocaleTimeString([], clockOptions({hour: '2-digit', minute: '2-digit'}));
+  if (d.toDateString() === today.toDateString()) return 'Today ' + time;
+  const opts = {day: 'numeric', month: 'short'};
+  if (d.getFullYear() !== today.getFullYear()) opts.year = 'numeric';
+  return d.toLocaleDateString([], opts) + ' ' + time;
+}
+
+// Minutes the camera's clock is off from this device's local time, ignoring whole hours
+// (a missed daylight-saving change or another time zone); null if within 2 min or unknown.
+function clockSkew(offset) {
+  if (offset === null || offset === undefined) return null;
+  const skew = offset + new Date().getTimezoneOffset() * 60;   // camera minus this device's local time
+  const residual = skew - Math.round(skew / 3600) * 3600;
+  return Math.abs(residual) >= 120 ? Math.round(residual / 60) : null;
+}
+
+// Camera, card and statistics: each line shows only if this camera reports it.
+function renderCamera(st) {
+  const cam = st.camera, card = st.card, stats = st.stats || {};
+  const name = cam.model ? cam.model.replace(/^Canon\s+/, '') : '';
+  set('camera-name', name || 'Camera');
+  const hasCard = card.capacity > 0 && card.free !== null && card.free !== undefined;
+  show('card-row', hasCard);
+  let low = false;
+  if (hasCard) {
+    low = card.free < 1e9 || card.free / card.capacity < 0.05;
+    set('card-space', size(card.free) + ' free of ' + size(card.capacity));
+    const fill = document.getElementById('card-fill');
+    fill.style.width = (100 * Math.min(1, Math.max(0, 1 - card.free / card.capacity))).toFixed(1) + '%';
+    fill.className = 'meter-fill' + (low ? ' low' : '');
+  }
+  const last = captureTime(stats.last_capture);
+  show('fact-last', !!last);
+  if (last) set('last-photo', last);
+  show('fact-today', stats.today > 0);
+  if (stats.today > 0) set('stat-today', plural(stats.today, 'file'));
+  show('fact-size', stats.bytes > 0);
+  if (stats.bytes > 0) set('stat-size', size(stats.bytes));
+  const kinds = stats.kinds || {};
+  const parts = [['jpeg', 'JPEG'], ['raw', 'RAW'], ['video', 'Video']]
+    .filter(function (k) { return kinds[k[0]]; })
+    .map(function (k) { return k[1] + ' ' + kinds[k[0]].toLocaleString(); });
+  show('fact-kinds', parts.length > 1);
+  set('stat-kinds', parts.join(' · '));
+  show('fact-speed', stats.speed > 0);
+  if (stats.speed > 0) set('stat-speed', (stats.speed / 1e6).toFixed(1) + ' MB/s');
+  show('camera-panel', !!name || hasCard || !!last || stats.bytes > 0);
+
+  show('notice-card', hasCard && low);
+  if (hasCard && low) {
+    set('notice-card', 'The camera\u2019s memory card is almost full (' + size(card.free) +
+        ' left). Check that your photos are in Immich, then format the card in the camera.');
+  }
+  const skew = clockSkew(cam.clock_offset);
+  show('notice-clock', skew !== null);
+  if (skew !== null) {
+    set('notice-clock', 'The camera\u2019s clock is about ' + Math.abs(skew) + ' min ' + (skew > 0 ? 'fast' : 'slow') +
+        ', so photos get a slightly wrong time. Set the time in the camera\u2019s menu.');
+  }
+  show('notices', (hasCard && low) || skew !== null);
+
+  set('camera-firmware', cam.firmware || '–');   // raw, e.g. '3-1.0.3'
+  set('camera-clock', cam.clock_offset === null || cam.clock_offset === undefined ? '–'
+      : (skew === null ? 'OK' : (skew > 0 ? '+' : '') + skew + ' min'));
+  set('card-space-tech', hasCard ? size(card.free) + ' free of ' + size(card.capacity) : 'not reported');
 }
 
 // Times are relative to the server's clock, so a skewed browser clock does not matter.
@@ -279,6 +357,7 @@ function render(st) {
   set('camera-success', ago(cam.last_success, now));
   set('camera-next', cam.next_attempt ? 'in ' + Math.max(0, Math.round(cam.next_attempt - now)) + ' s' : '–');
   set('camera-error', cam.last_error || 'none');
+  renderCamera(st);
   set('camera-model', cam.model || '–');
   set('camera-services', (cam.services || []).join(', ') || '–');
   const card = st.card;

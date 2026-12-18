@@ -36,11 +36,13 @@ class SessionTests(CameraTestCase):
         objects[0x16] = Obj('MVI_0004.CRM', os.urandom(500), fmt=FMT_UNDEFINED)
         st = status.Status()
         self.run_sync(FakeCamera(objects), status=st)
-        self.assertIn('Connected to "FakeEOS"', self.stdout)
+        self.assertIn('Connected to Canon EOS Fake (firmware 1.0.0)', self.stdout)
         self.assertIn('Not copied (file type not supported): 1 .crm, 1 .txt', self.stdout)
         self.assertIn('IMG_0003.HIF', ''.join(self.files()))       # HEIF is copied with JPEG
         snap = st.snapshot()
-        self.assertEqual(snap['camera']['model'], 'FakeEOS')
+        self.assertEqual(snap['camera']['model'], 'Canon EOS Fake')
+        self.assertEqual(snap['card']['capacity'], 64_000_000_000)
+        self.assertEqual(snap['card']['free'], 20_000_000_000)
         self.assertEqual(snap['card']['other'], {'.crm': 1, '.txt': 1})
         data = compat.load(self.data)
         self.assertEqual(data['camera_name'], 'FakeEOS')
@@ -48,6 +50,8 @@ class SessionTests(CameraTestCase):
         self.assertEqual(data['extensions']['.hif'], 1)
         report = compat.report(self.data)
         self.assertIn('FakeEOS', report)
+        self.assertIn('Canon EOS Fake', report)
+        self.assertNotIn('FAKESERIAL', report + self.stdout + str(snap) + str(data))
         self.assertNotIn('127.0.0.1', report)
         self.assertNotIn(eos_sync.uuid.UUID(self.args().guid).hex, report.replace('-', ''))
 
@@ -77,6 +81,33 @@ class SessionTests(CameraTestCase):
             self.run_sync(fake)
         self.assertEqual(waits, list(eos_sync.BUSY_RETRIES))
         self.assertEqual(compat.load(self.data)['last_session'], 'failed')
+
+    def test_camera_without_optional_details_still_syncs(self):
+        fake = FakeCamera(sample_objects())
+        fake.device = fake.card = None                 # both answer Operation Not Supported
+        st = status.Status()
+        self.run_sync(fake, status=st)
+        self.assertEqual(len(self.files()), 3)
+        snap = st.snapshot()
+        self.assertEqual(snap['camera']['model'], 'FakeEOS')   # falls back to the connection name
+        self.assertIsNone(snap['camera']['firmware'])
+        self.assertIsNone(snap['card']['free'])
+
+    def test_card_space_is_not_asked_if_the_camera_does_not_list_it(self):
+        fake = FakeCamera(sample_objects())
+        fake.device['operations'] = [op for op in fake.device['operations'] if op != 0x1005]
+        st = status.Status()
+        self.run_sync(fake, status=st)
+        self.assertNotIn(0x1005, fake.opcodes)
+        self.assertEqual(st.snapshot()['camera']['firmware'], '1.0.0')
+        self.assertIsNone(st.snapshot()['card']['free'])
+
+    def test_unknown_card_size_is_left_out(self):
+        fake = FakeCamera(sample_objects())
+        fake.card = (0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF)
+        st = status.Status()
+        self.run_sync(fake, status=st)
+        self.assertIsNone(st.snapshot()['card']['capacity'])
 
     def test_list_mode_records_nothing(self):
         self.run_sync(FakeCamera(sample_objects()), list=True)
@@ -125,6 +156,31 @@ class ReportTests(unittest.TestCase):
                 contextlib.redirect_stdout(out):
             eos_sync.main()
         self.assertIn('No camera session recorded', out.getvalue())
+
+
+class ClockTests(unittest.TestCase):
+    def test_offset_is_camera_time_minus_utc(self):
+        seen = eos_sync.datetime.datetime(2026, 12, 18, 1, 41, 0, tzinfo=eos_sync.datetime.timezone.utc).timestamp()
+        self.assertEqual(eos_sync.clock_offset('20261218T015300.0', seen), 720)
+        self.assertIsNone(eos_sync.clock_offset('', seen))
+        self.assertIsNone(eos_sync.clock_offset(None, seen))
+
+
+class StatsTests(CameraTestCase):
+    def test_backed_up_totals_by_type(self):
+        from catalog import Catalog
+        self.run_sync(FakeCamera(sample_objects()))
+        catalog = Catalog(self.data / 'state.sqlite3')
+        for row in catalog.pending_uploads():
+            catalog.upload_result(row['id'], 'uploaded', 'asset')
+        catalog.close()
+        args = self.args(status=status.Status())
+        eos_sync.refresh_status(args)
+        stats = args.status.snapshot()['stats']
+        self.assertEqual(stats['files'], 3)
+        self.assertEqual(stats['today'], 3)
+        self.assertEqual(stats['kinds'], {'jpeg': 1, 'raw': 1, 'video': 1})
+        self.assertEqual(stats['last_capture'], '20261202T080000')
 
 
 if __name__ == '__main__':

@@ -51,7 +51,7 @@ Settings saved from the web page live in `DATA_DIR/config.json`. Options given o
 - The camera is recognised by its network ID rather than its address, so a new IP from the router is fine.
 - Only one process can use a data folder at a time.
 
-Only these camera operations are used: OpenSession, CloseSession, GetStorageIDs, GetObjectHandles, GetObjectInfo and GetObject. Nothing on the card is ever written to.
+Only these camera operations are used: OpenSession, CloseSession, GetStorageIDs, GetObjectHandles, GetObjectInfo and GetObject, plus GetDeviceInfo and GetStorageInfo once per session for the model, firmware and card space. Those two are optional: if a camera doesn't support them, the page just shows less. The serial number in GetDeviceInfo is never read. Nothing on the card is ever written to.
 
 ## Tested on hardware
 

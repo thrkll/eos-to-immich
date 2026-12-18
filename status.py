@@ -22,9 +22,10 @@ def _initial():
         'camera': {'ip': None, 'state': 'unknown', 'last_seen': None, 'last_alive': None,
                    'last_byebye': None, 'last_wake': None, 'last_session': None,
                    'last_success': None, 'last_error': None, 'next_attempt': None,
-                   'model': None, 'services': []},
+                   'model': None, 'firmware': None, 'services': [], 'clock_offset': None},
         # Counts from the last finished scan; 'complete' is False for --limit or a stopped scan.
-        'card': {'objects': None, 'media': None, 'complete': False, 'as_of': None, 'other': {}},
+        'card': {'objects': None, 'media': None, 'complete': False, 'as_of': None, 'other': {},
+                 'capacity': None, 'free': None},   # capacity/free: bytes, if the camera reports them
         'transfer': None,
         'session': {'downloaded': 0, 'present': 0},
         # Totals from the local catalog, refreshed by the worker after each pass.
@@ -32,6 +33,8 @@ def _initial():
         'immich': {'enabled': False, 'state': 'unknown', 'last_pass': None, 'last_success': None,
                    'last_error': None},
         'storage': {'free': None, 'min_free': None, 'as_of': None},
+        # Backed-up totals from the catalog; 'speed' is the last transfer in bytes/s.
+        'stats': {'files': None, 'bytes': None, 'today': None, 'last_capture': None, 'kinds': {}, 'speed': None},
         # Watch mode: what setup still needs (immich, paired, backlog, complete).
         'setup': None,
     }

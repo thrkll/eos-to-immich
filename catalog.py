@@ -169,6 +169,19 @@ class Catalog:
             "FROM assets").fetchone()
         return dict(row)
 
+    def stats(self, since):
+        """Backed-up totals for the status page: all time, and since `since` (ISO time)."""
+        done = "state='staged' AND upload_state IN ('uploaded', 'duplicate')"
+        row = self.db.execute(
+            f"SELECT COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes, "
+            f"COALESCE(SUM(uploaded_at >= ?), 0) AS today, MAX(capture_date) AS last_capture "
+            f"FROM assets WHERE {done}", (since,)).fetchone()
+        kinds = {}
+        for (name,) in self.db.execute(f'SELECT filename FROM assets WHERE {done}'):
+            ext = name.rsplit('.', 1)[-1].lower() if '.' in name else ''
+            kinds[ext] = kinds.get(ext, 0) + 1
+        return dict(row, extensions=kinds)
+
     def pending_uploads(self):
         return self.db.execute(
             "SELECT * FROM assets WHERE state='staged' AND "

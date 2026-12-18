@@ -116,6 +116,9 @@
 
   function renderSettings(st) {
     $('set-camera').textContent = st.camera.ip || 'Not seen yet';
+    const model = [st.camera.model, st.camera.firmware && 'firmware ' + st.camera.firmware.replace(/^\d+-/, '')].filter(Boolean).join(', ');
+    $('set-name-row').hidden = !model;
+    $('set-camera-name').textContent = model;
   }
 
   function render(st) {

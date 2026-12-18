@@ -114,8 +114,11 @@ class WireFormatTests(CameraTestCase):
         fake = FakeCamera(sample_objects())
         self.run_sync(fake, list=True)
         self.assertEqual(fake.ops[0], (0x1002, 0, (1,)))
-        self.assertEqual(fake.ops[1], (0x1004, 1, ()))
-        self.assertEqual(fake.ops[2], (0x1007, 2, (STORAGE, 0, 0)))  # unfiltered
+        self.assertEqual(fake.ops[1], (0x1001, 1, ()))                # optional details
+        self.assertEqual(fake.ops[2], (0x1004, 2, ()))
+        self.assertEqual(fake.ops[3], (0x1005, 3, (STORAGE,)))
+        self.assertEqual(fake.ops[4], (0x1004, 4, ()))
+        self.assertEqual(fake.ops[5], (0x1007, 5, (STORAGE, 0, 0)))  # unfiltered
         self.assertEqual([tx for _, tx, _ in fake.ops], list(range(len(fake.ops))))
         self.assertEqual(fake.opcodes[-1], 0x1003)
         self.assert_read_only(fake)
@@ -123,7 +126,7 @@ class WireFormatTests(CameraTestCase):
     def test_probe_request_is_answered(self):
         fake = FakeCamera(sample_objects(), faults={(0x1004, None): 'probe'})
         self.run_sync(fake, list=True)
-        self.assertEqual(fake.probe_replies, [14])
+        self.assertEqual(set(fake.probe_replies), {14})
 
     def test_init_fail_is_reported(self):
         fake = FakeCamera({}, reject=True)

@@ -50,8 +50,11 @@ def report(data_dir):
         return ('No camera session recorded yet. Run a sync (or watch mode) with the camera on, '
                 'then run this again.')
     lines = ['EOS to Immich compatibility report',
+             f'Model:              {data.get("model") or "not reported"}',
+             f'Firmware:           {data.get("firmware") or "not reported"}',
              f'Camera name:        {data.get("camera_name") or "unknown"}'
              '   (the name set on the camera; edit it out if it is personal)',
+             f'Card space:         {"reported" if data.get("card_space_reported") else "not reported"}',
              f'Announced services: {", ".join(data.get("services") or []) or "not recorded (watch mode records them)"}',
              f'File types on card: ' + (', '.join(f'{k} {v}' for k, v in sorted((data.get("extensions") or {}).items()))
                                         or 'not recorded'),

@@ -12,7 +12,7 @@ GENERAL_ERROR = 0x2002
 NOT_SUPPORTED = 0x2005
 DEVICE_BUSY = 0x2019
 FMT_JPEG, FMT_CR2, FMT_DIR, FMT_UNDEFINED = 0x3801, 0xB103, 0x3001, 0x3000
-READ_ONLY_OPS = {0x1002, 0x1003, 0x1004, 0x1007, 0x1008, 0x1009}
+READ_ONLY_OPS = {0x1001, 0x1002, 0x1003, 0x1004, 0x1005, 0x1007, 0x1008, 0x1009}
 
 
 def pack(kind, body=b''):
@@ -49,6 +49,10 @@ class FakeCamera:
         self.faults = faults or {}  # (opcode, handle-or-None) -> fault name
         self.reject = reject
         self.evt = None         # event channel, for tests that close it or send on it
+        # Optional details; set to None to answer Operation Not Supported, like cameras that lack them.
+        self.device = {'manufacturer': 'Canon Inc.', 'model': 'Canon EOS Fake', 'version': '1.0.0',
+                       'serial': 'FAKESERIAL123', 'operations': sorted(READ_ONLY_OPS)}
+        self.card = (64_000_000_000, 20_000_000_000)    # capacity, free bytes
         self.busy = 0           # OpenSession answers Device Busy this many times first
         self.init_command = self.init_event = None
         self.ops = []           # (opcode, tx, params)
@@ -150,7 +154,19 @@ class FakeCamera:
         if opcode in (0x1002, 0x1003):
             cmd.sendall(pack(7, struct.pack('<HI', OK, tx)))
             return opcode != 0x1003
-        if opcode == 0x1004:
+        if opcode == 0x1001 and self.device is not None:
+            d = self.device
+            ops = d['operations']
+            empty = struct.pack('<I', 0)
+            payload = (struct.pack('<HIH', 100, 6, 100) + ptp_string('') + struct.pack('<H', 0) +
+                       struct.pack(f'<I{len(ops)}H', len(ops), *ops) + empty * 4 +
+                       ptp_string(d['manufacturer']) + ptp_string(d['model']) +
+                       ptp_string(d['version']) + ptp_string(d['serial']))
+        elif opcode == 0x1005 and self.card is not None:
+            capacity, free = self.card
+            payload = (struct.pack('<HHHQQI', 4, 3, 0, capacity, free, 0xFFFFFFFF) +
+                       ptp_string('SD') + ptp_string(''))
+        elif opcode == 0x1004:
             payload = struct.pack('<II', 1, self.storage)
         elif opcode == 0x1007:
             handles = sorted(self.objects)

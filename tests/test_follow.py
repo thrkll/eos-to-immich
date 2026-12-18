@@ -66,6 +66,28 @@ class FollowTests(CameraTestCase):
         self.assertEqual(fake.opcodes[-1], 0x1003)
         self.assertIn('closing the session so the camera can sleep', out)
 
+    def test_camera_clock_offset_is_measured_from_new_shots(self):
+        import datetime
+        objects = sample_objects()
+        fake = FakeCamera(objects)
+        # A shot stamped 12 minutes ahead of UTC now: the camera's clock is about 720 s ahead.
+        taken = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=12)
+
+        def shoot():
+            objects[0x20] = Obj('IMG_0003.JPG', os.urandom(2000), date=taken.strftime('%Y%m%dT%H%M%S'))
+        clock = Clock({2: shoot})
+        args, _ = self.follow_args(clock)
+        self.run_sync(fake, status=args.status, follow=args.follow,
+                      follow_clock=clock.clock, follow_sleep=clock.sleep)
+        self.assertAlmostEqual(args.status.snapshot()['camera']['clock_offset'], 720, delta=10)
+
+    def test_files_found_at_connect_do_not_set_the_clock_offset(self):
+        clock = Clock()
+        args, _ = self.follow_args(clock)
+        self.run_sync(FakeCamera(sample_objects()), status=args.status, follow=args.follow,
+                      follow_clock=clock.clock, follow_sleep=clock.sleep)
+        self.assertIsNone(args.status.snapshot()['camera']['clock_offset'])
+
     def test_nothing_new_closes_after_the_quiet_period(self):
         fake = FakeCamera(sample_objects())
         clock = Clock()
@@ -105,7 +127,7 @@ class FollowTests(CameraTestCase):
         def op(camera, opcode, *params, **kw):
             if opcode == 0x1004:
                 calls['n'] += 1
-                if calls['n'] > 1:
+                if calls['n'] > 2:      # camera details and the sync each list storages once
                     raise TimeoutError('timed out')
             return real_op(camera, opcode, *params, **kw)
         fake = FakeCamera(objects)
