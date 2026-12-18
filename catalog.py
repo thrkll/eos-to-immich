@@ -2,6 +2,8 @@
 import sqlite3
 from datetime import datetime, timezone
 
+STATE_FILE = 'state.sqlite3'
+
 # A camera object is identified by where it is and what it looks like. Handles are
 # not stable and filename/size alone are not unique, so capture date is included;
 # the SHA-256 of the downloaded bytes is the content identity.

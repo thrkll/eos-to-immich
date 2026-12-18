@@ -121,6 +121,47 @@ class ActionsTests(unittest.TestCase):
         self.assertEqual(actions.view()['fixed_by_options'], ['immich_url', 'include'])
 
 
+class ForgetCameraTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data = Path(tmp.name)
+        self.status = status.Status()
+        (self.data / watch.CAMERA_FILE).write_text('{"ip": "10.0.0.5", "uuid": "old-camera"}')
+        config.save(self.data, {'backlog': 'skip', 'include': ['jpeg']})
+        catalog = Catalog(self.data / 'state.sqlite3')
+        for key in ('paired', 'baseline', 'full_scan'):
+            catalog.set_meta(key, '1')
+        catalog.close()
+        self.forgotten = []
+
+    def forget(self, explicit=()):
+        return setup_flow.Actions(self.data, explicit, self.status,
+                                  forget_camera=lambda: self.forgotten.append(1)).forget_camera({})
+
+    def test_forgets_the_camera_and_asks_about_the_card_again(self):
+        self.assertEqual(self.forget(), {'ok': True})
+        self.assertFalse((self.data / watch.CAMERA_FILE).exists())
+        catalog = Catalog(self.data / 'state.sqlite3')
+        self.assertEqual([catalog.get_meta(k) for k in ('paired', 'baseline', 'full_scan')], [None] * 3)
+        catalog.close()
+        self.assertEqual(config.load(self.data), {'include': ['jpeg']})   # other settings kept
+        self.assertEqual(self.forgotten, [1])
+        args = eos_sync.argparse.Namespace(data_dir=self.data, immich_url=None, backlog=None,
+                                           immich_key_file=self.data / 'none')
+        self.assertFalse(eos_sync.setup_state(args)['paired'])
+
+    def test_refused_while_the_camera_is_connected(self):
+        self.status.update('camera', state='watching')
+        with self.assertRaisesRegex(ActionError, 'Switch it off first'):
+            self.forget()
+        self.assertTrue((self.data / watch.CAMERA_FILE).exists())
+
+    def test_refused_when_the_address_is_fixed(self):
+        with self.assertRaisesRegex(ActionError, '--ip'):
+            self.forget(explicit=('ip',))
+
+
 class FirstRunTests(CameraTestCase):
     """Watch mode with the page, before the backlog decision."""
 

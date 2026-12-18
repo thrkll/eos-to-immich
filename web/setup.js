@@ -226,6 +226,15 @@
   document.querySelectorAll('[data-setting]').forEach((box) => box.addEventListener('change', () => {
     saveSetting({[box.dataset.setting]: box.checked}, box);
   }));
+  $('forget-camera').addEventListener('click', async () => {
+    if (!window.confirm('Forget this camera and pair a different one?')) return;
+    try {
+      await post('/api/forget-camera', {});
+      location.hash = '';               // setup opens at the camera step
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
   $('set-clock').addEventListener('change', (ev) => {
     saveSetting({clock_24h: ev.target.checked}, ev.target);
   });

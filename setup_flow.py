@@ -10,6 +10,8 @@ from pathlib import Path
 
 import config
 import immich
+import watch
+from catalog import STATE_FILE, Catalog
 from dashboard import ActionError
 
 KEY_FILE = 'immich-api-key'
@@ -47,9 +49,11 @@ class Actions:
     """data_dir: where settings live. explicit: options given on the command line (they win).
     status: the shared status.Status. request_sync(): ask the worker for a pass soon."""
 
-    def __init__(self, data_dir, explicit, status, request_sync=lambda: None, client=immich.ImmichClient):
+    def __init__(self, data_dir, explicit, status, request_sync=lambda: None, client=immich.ImmichClient,
+                 forget_camera=lambda: None):
         self.data_dir, self.explicit, self.status = Path(data_dir), set(explicit), status
         self.request_sync, self.client = request_sync, client
+        self.forget_hook = forget_camera   # resets the watcher's remembered camera
 
     def _saved(self):
         try:
@@ -115,6 +119,36 @@ class Actions:
         self.request_sync()
         return {'ok': True, 'version': version, 'key_name': name,
                 'albums_allowed': 'all' in permissions or all(p in permissions for p in immich.ALBUM_PERMISSIONS)}
+
+    def forget_camera(self, payload):
+        """Pair a different camera: forget the current one and ask about its card again.
+
+        Removes DATA_DIR/camera.json and the record of the first sync, so setup's camera
+        and card steps run again and the next Canon camera in smartphone mode is adopted.
+        Downloaded files, upload state and the client identity are kept.
+        """
+        if 'ip' in self.explicit:
+            raise ActionError('The camera address is set by a command-line option (--ip).')
+        if self.status.snapshot()['camera']['state'] in ('connecting', 'scanning', 'downloading', 'watching'):
+            raise ActionError('The camera is connected. Switch it off first, then try again.')
+        try:
+            (self.data_dir / watch.CAMERA_FILE).unlink()
+        except FileNotFoundError:
+            pass
+        catalog = Catalog(self.data_dir / STATE_FILE)
+        try:
+            for key in ('paired', 'baseline', 'full_scan'):
+                catalog.set_meta(key, None)
+        finally:
+            catalog.close()
+        if 'backlog' not in self.explicit:
+            saved = self._saved()
+            if saved.pop('backlog', None) is not None:
+                config.save(self.data_dir, saved)
+        self.forget_hook()
+        self.status.update('camera', ip=None, state='unknown', model=None, services=[])
+        self.status.event('Ready to pair a camera', summary=True)
+        return {'ok': True}
 
     def save_settings(self, payload):
         unknown = set(payload) - set(PAGE_SETTINGS)

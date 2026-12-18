@@ -1,26 +1,17 @@
-"""Watch mode: wait for the camera's SSDP announcement, then run one sync per wake.
+"""Watch mode: wait for the camera's SSDP announcement, then sync once per wake.
 
-Hardware basis (EOS 80D, see docs/hardware-and-protocol.md): in smartphone mode the
-camera multicasts SSDP NOTIFY every time its Wi-Fi comes up: a byebye burst, then
-an ssdp:alive burst. A wake is therefore the first alive after a byebye; the source
-port is no wake identity (it sometimes changes per wake, sometimes stays the same).
-Watch mode only listens; it sends the camera nothing until it announces itself, so
-it cannot keep the camera awake. The camera refuses new sessions for ~15 s after a
-clean close, hence COOLDOWN. After a session closes the camera also re-announces
-itself by itself 11-20 s later (observed 5 times), looking exactly like a wake; the
-first wake within REANNOUNCE of a completed session is therefore not synced, or
-watch mode would loop. A real power-on came 31 s after a close, hence 25 s.
-An alive also counts as a wake when nothing was heard from the camera for STALE
-seconds: the byebye is a multicast datagram that can be lost, and a camera coming
-back into range (the main use: shooting away from home) has not been verified to
-send one. The cost is at most one extra short session per lone alive.
+In smartphone mode the camera multicasts SSDP NOTIFY each time its Wi-Fi comes up:
+a byebye burst, then an alive burst. The first alive after a byebye (or after
+STALE seconds of silence, since a byebye can be lost) is a wake. Nothing is sent to
+the camera before it announces itself, so this cannot wake it or keep it awake.
 
-Discovery: every NOTIFY carries the camera's fixed UPnP uuid in its USN, and one of
-each burst names Canon's smartphone service. The camera is therefore recognised by
-its uuid, not its address: CameraAddress adopts the first camera that announces the
-smartphone service (or the one at --ip), remembers it in DATA_DIR/camera.json and
-follows it when DHCP gives it a new address. The uuid contains a hardware
-identifier: it is private and never logged.
+Seen on the EOS 80D: the camera refuses new sessions for
+about 15 s after one closes (COOLDOWN), and re-announces itself 11-20 s after a
+session ends, which looks exactly like a wake (REANNOUNCE).
+
+The camera is recognised by the uuid in its announcements, not its address, so a
+new DHCP address is followed. The uuid contains a hardware identifier: it is kept
+in DATA_DIR/camera.json and never logged.
 """
 import fcntl
 import json

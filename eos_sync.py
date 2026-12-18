@@ -27,7 +27,7 @@ import setup_flow
 import immich
 import status as status_mod
 import watch
-from catalog import Catalog
+from catalog import STATE_FILE, Catalog
 
 NAME = 'EOS-Immich'
 OK = 0x2001
@@ -55,7 +55,6 @@ def parse_include(text):
     return sorted(set(kinds))
 IDENTITY_FILE = 'identity.json'
 DISCOVER_TIMEOUT = 180   # seconds a one-shot run waits for the camera to announce itself
-STATE_FILE = 'state.sqlite3'
 IO_TIMEOUT = 60   # seconds without data before a session counts as lost (camera out of range)
 # Watch mode keeps the session open after a sync while the camera is in use: new shots
 # appear in GetObjectHandles within one poll (EOS 80D, 2026-12-17). Polling keeps the
@@ -1106,14 +1105,15 @@ def run_watch(args):
         st.event(msg)
 
     server = responder = None
-    watcher_box = []
+    watcher_box, forget_box = [], []
     if getattr(args, 'web_server', None) is not None:
         bind, port = args.web_server.server_address[:2]
         names = ()
         if not dashboard.is_loopback(bind):
             names = (mdns.NAME, socket.gethostname().lower(), socket.gethostname().lower() + '.local')
         actions = setup_flow.Actions(args.data_dir, args.explicit, st,
-                                     request_sync=lambda: watcher_box and watcher_box[0].request())
+                                     request_sync=lambda: watcher_box and watcher_box[0].request(),
+                                     forget_camera=lambda: forget_box and forget_box[0]())
         server = dashboard.start(st, port, actions=actions, names=names, server=args.web_server)
         suffix = '' if port == 80 else f':{port}'
         if names:
@@ -1132,6 +1132,12 @@ def run_watch(args):
             print(f'FAILED: {exc}', file=sys.stderr, flush=True)
             sys.exit(1)
         st.update('camera', ip=camera.ip)
+
+        def forget():
+            camera.ip = camera.uuid = None    # adopt the next Canon camera that announces itself
+            if 'backlog' not in args.explicit:
+                args.backlog = None           # ask again about the new card
+        forget_box.append(forget)
 
         args.follow = lambda: upload_pass(args)   # keep watching while the camera is in use
 

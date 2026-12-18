@@ -1,18 +1,12 @@
 """Status and setup page, served from a thread of the watch-mode process.
 
-GET requests only read the in-memory status snapshot and the saved settings: they
-never contact the camera, the catalog or Immich. Changes (setup and settings) are
-JSON POSTs handled by an `actions` object supplied by eos_sync.
+GET requests only read the in-memory status and saved settings; they never contact
+the camera or Immich. Changes are JSON POSTs handled by eos_sync's `actions`.
 
-Access: it binds to loopback by default. A LAN address is explicit
-(--dashboard-bind ADDR or auto). There is no password, by the maintainer's
-decision (2026-12-17): anyone on the local network can open the page and change
-the settings, and the page says so. Two checks stay, because they protect against
-web sites rather than people on the network: the Host header must name this
-server (so a site cannot reach it through DNS rebinding), and every change must
-come from this page itself (same Origin, JSON body), so a site open in the
-user's browser cannot change settings behind their back. The Immich API key is
-write-only: no response ever contains it.
+There is no password: anyone on the local network may change settings, and the page
+says so. What is checked protects against other web sites, not people on the network:
+the Host header must name this server (DNS rebinding), and changes must come from
+this page (same Origin, JSON body). The Immich API key is never sent back.
 """
 import ipaddress
 import json
@@ -141,7 +135,8 @@ def make_handler(status, files, actions=None, extra_hosts=()):
                 return self._json(400, {'error': 'Invalid JSON.'})
             if not isinstance(payload, dict):
                 return self._json(400, {'error': 'Expected a JSON object.'})
-            handler = {'/api/immich': 'set_immich', '/api/settings': 'save_settings'}.get(
+            handler = {'/api/immich': 'set_immich', '/api/settings': 'save_settings',
+                       '/api/forget-camera': 'forget_camera'}.get(
                 self.path.partition('?')[0])
             if actions is None or handler is None:
                 return self._json(404, {'error': 'Not found.'})
