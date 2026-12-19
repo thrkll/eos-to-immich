@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Optional page password: settings can only be changed after logging in.
-- Tests run on GitHub for every push, on Python 3.9 and 3.13; images are only published when they pass.
+- Tests run on GitHub for every push, on Python 3.10 and 3.13; images are only published when they pass.
 - Prerelease tags no longer move `latest`.
 
 ## 0.1.0 (2026-12-19)

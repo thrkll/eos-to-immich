@@ -99,7 +99,7 @@ There are more answers on the web page. [REFERENCE.md](REFERENCE.md) covers runn
 
 ## Development
 
-Python 3.9+ with no third-party dependencies. The tests use a simulated camera and Immich server:
+Python 3.10+ with no third-party dependencies. The tests use a simulated camera and Immich server:
 
 ```sh
 python3 -m unittest discover -s tests -v

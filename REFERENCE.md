@@ -8,7 +8,7 @@ The published image is built from the `Dockerfile` for amd64, arm64 and armv7. T
 
 ## Running without Docker
 
-Python 3.9+, no dependencies.
+Python 3.10+, no dependencies.
 
 ```sh
 python3 eos_sync.py --watch --dashboard-port 8765 --dashboard-bind auto

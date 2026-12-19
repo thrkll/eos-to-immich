@@ -6,7 +6,7 @@ whether it worked or not.
 
 ## Code
 
-Plain Python 3.9+, standard library only. Please keep it that way unless there is a
+Plain Python 3.10+, standard library only. Please keep it that way unless there is a
 good reason.
 
 ```sh
