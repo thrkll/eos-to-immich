@@ -31,10 +31,7 @@
   }
 
   function includeOf(s) {
-    if (s.include) return s.include;
-    if (s.photo_format === 'jpeg') return ['jpeg', 'video'];
-    if (s.photo_format === 'raw') return ['raw', 'video'];
-    return KINDS;
+    return s.include || KINDS;
   }
 
   function fill() {

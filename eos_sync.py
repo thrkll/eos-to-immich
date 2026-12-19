@@ -36,16 +36,12 @@ JPEG = {'.jpg', '.jpeg', '.hif', '.heif', '.heic'}   # 'jpeg' also covers HEIF (
 RAW = {'.cr2', '.cr3'}
 VIDEO = {'.mp4', '.mov'}
 MEDIA = JPEG | RAW | VIDEO
-PHOTO_FORMATS = {'both': MEDIA, 'jpeg': JPEG | VIDEO, 'raw': RAW | VIDEO}
 KINDS = {'jpeg': JPEG, 'raw': RAW, 'video': VIDEO}
 
 
 def included(args):
-    """File extensions this run downloads: --include if given, else --photo-format."""
-    kinds = getattr(args, 'include', None)
-    if kinds:
-        return set().union(*(KINDS[k] for k in kinds))
-    return PHOTO_FORMATS[args.photo_format]
+    """File extensions this run downloads (--include; all kinds by default)."""
+    return set().union(*(KINDS[k] for k in getattr(args, 'include', None) or KINDS))
 
 
 def parse_include(text):
@@ -54,6 +50,8 @@ def parse_include(text):
     if bad or not kinds:
         raise argparse.ArgumentTypeError('use a comma-separated list of jpeg, raw, video')
     return sorted(set(kinds))
+
+
 IDENTITY_FILE = 'identity.json'
 DISCOVER_TIMEOUT = 180   # seconds a one-shot run waits for the camera to announce itself
 IO_TIMEOUT = 60   # seconds without data before a session counts as lost (camera out of range)
@@ -498,16 +496,29 @@ def _dequeue(st):
     st.update('session', queued=max(0, queued - 1))
 
 
+def check_name(name):
+    """Refuse a camera filename that could leave the download folder."""
+    if '/' in name or '\\' in name or name in ('.', '..'):
+        raise ValueError('Unsafe camera filename')
+
+
 def wanted(name, size, args):
-    """A media file of a kind this run downloads (videos always; photos per --photo-format)."""
+    """A media file of a kind this run downloads (--include)."""
     if not name or not size:
         return False
     suffix = Path(name).suffix.lower()
     if suffix not in MEDIA or suffix not in included(args):
         return False
-    if '/' in name or '\\' in name or name in ('.', '..'):
-        raise ValueError('Unsafe camera filename')
+    check_name(name)
     return True
+
+
+def camera_gone(exc):
+    """True if exc means the camera stopped answering (off, out of range), not a local problem."""
+    if isinstance(exc, (PTPError, ValueError, struct.error, socket.timeout, ConnectionError)):
+        return True
+    return isinstance(exc, OSError) and exc.errno in (
+        errno.ETIMEDOUT, errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EHOSTDOWN, errno.ENETDOWN, errno.EPIPE)
 
 
 CLOCK_WINDOW = 600   # a shot found at connect is used only if the card was fully known this recently
@@ -548,6 +559,7 @@ def follow(camera, catalog, args, st, seen, after_new, min_free, clock=None, sle
     st.update('camera', state='watching')
     st.event('Watching for new photos while the camera is on')
     quiet_until, total = clock() + FOLLOW_QUIET, 0
+    listed_before = getattr(args, 'card_known_at', None)   # new shots were taken after this
     while clock() < quiet_until:
         sleep(FOLLOW_INTERVAL)
         notice = camera.event_signal()
@@ -566,6 +578,7 @@ def follow(camera, catalog, args, st, seen, after_new, min_free, clock=None, sle
             new += [(storage, h) for h in sorted(handles - before)]
             seen[storage] = handles
         args.card_known_at = seen_at
+        earliest, listed_before = listed_before, seen_at
         if not new:
             continue
         quiet_until = clock() + FOLLOW_QUIET
@@ -584,7 +597,9 @@ def follow(camera, catalog, args, st, seen, after_new, min_free, clock=None, sle
             if result == 'low_disk':
                 return total + got, True
             got += result == 'downloaded'
-            offset = clock_offset(date, seen_at)
+            # Taken between the previous listing and this one; a long gap (a big copy) says little.
+            offset = (clock_offset(date, earliest, seen_at)
+                      if earliest and 0 <= seen_at - earliest <= CLOCK_WINDOW else None)
             if offset is not None:
                 st.update('camera', clock_offset=offset)
         if got:
@@ -691,8 +706,7 @@ def sync(args):
                         elif args.list:
                             action = 'list'
                         else:
-                            if '/' in name or '\\' in name or name in ('.', '..'):
-                                raise ValueError('Unsafe camera filename')
+                            check_name(name)
                             key = (storage, parent, name, size, date)
                             row = catalog.get(key)
                             state = row['state'] if row is not None else None
@@ -800,6 +814,8 @@ def sync(args):
                 low_disk = follow(camera, catalog, args, st, seen, after_new, min_free,
                                   getattr(args, 'follow_clock', None), getattr(args, 'follow_sleep', None))[1]
             except (OSError, ValueError, RuntimeError, struct.error) as exc:
+                if not camera_gone(exc):
+                    raise           # e.g. disk full: a real error, shown as such
                 # Switched off or out of range while we watched: normal, not a failed sync.
                 print(f'Camera stopped answering ({exc}); session ended', flush=True)
                 st.event('The camera went off or out of range; the session ended')
@@ -877,12 +893,8 @@ def _main():
     parser.add_argument('--compat-report', action='store_true',
                         help='Print what the camera reported in the last session (model name, '
                              'announced services, file types) for a compatibility report, and exit')
-    parser.add_argument('--photo-format', choices=sorted(PHOTO_FORMATS), default='both',
-                        help='Which photos to download: JPEG, RAW (CR2/CR3) or both (default); '
-                             'videos are always included')
     parser.add_argument('--include', type=parse_include, metavar='KINDS',
-                        help='What to download, comma-separated: jpeg, raw, video (default: all three). '
-                             'Overrides --photo-format')
+                        help='What to download, comma-separated: jpeg, raw, video (default: all three)')
     parser.add_argument('--min-free-gb', type=float, default=2.0,
                         help='Stop downloading before free space under --output drops below this (default: 2)')
     parser.add_argument('--backlog', choices=('skip', 'download'),
@@ -1005,8 +1017,7 @@ def refresh_status(args):
         catalog = Catalog(Path(args.data_dir) / STATE_FILE)
         try:
             st.replace('local', catalog.counts())
-            midnight = datetime.datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
-            stats = catalog.stats(midnight.astimezone(datetime.timezone.utc).isoformat(timespec='seconds'))
+            stats = catalog.stats(time.time())
         finally:
             catalog.close()
         kinds = {}

@@ -169,18 +169,28 @@ class Catalog:
             "FROM assets").fetchone()
         return dict(row)
 
-    def stats(self, since):
-        """Backed-up totals for the status page: all time, and since `since` (ISO time)."""
+    def stats(self, now):
+        """Backed-up totals for the status page. 'recent': [[bucket start, count]] of uploads
+        in the last two days by quarter hour (epoch), so the browser can count "today" in its
+        own time zone (the server's, in a container, is usually UTC)."""
         done = "state='staged' AND upload_state IN ('uploaded', 'duplicate')"
         row = self.db.execute(
-            f"SELECT COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes, "
-            f"COALESCE(SUM(uploaded_at >= ?), 0) AS today, MAX(capture_date) AS last_capture "
-            f"FROM assets WHERE {done}", (since,)).fetchone()
+            f"SELECT COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes, MAX(capture_date) AS last_capture "
+            f"FROM assets WHERE {done}").fetchone()
         kinds = {}
         for (name,) in self.db.execute(f'SELECT filename FROM assets WHERE {done}'):
             ext = name.rsplit('.', 1)[-1].lower() if '.' in name else ''
             kinds[ext] = kinds.get(ext, 0) + 1
-        return dict(row, extensions=kinds)
+        since = datetime.fromtimestamp(now - 2 * 86400, timezone.utc).isoformat(timespec='seconds')
+        recent = {}
+        for (stamp,) in self.db.execute(f'SELECT uploaded_at FROM assets WHERE {done} AND uploaded_at >= ?',
+                                        (since,)):
+            try:
+                bucket = int(datetime.fromisoformat(stamp).timestamp()) // 900 * 900
+            except (TypeError, ValueError):
+                continue
+            recent[bucket] = recent.get(bucket, 0) + 1
+        return dict(row, extensions=kinds, recent=sorted(recent.items()))
 
     def pending_uploads(self):
         return self.db.execute(

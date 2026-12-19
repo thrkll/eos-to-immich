@@ -54,7 +54,7 @@ class CameraTestCase(unittest.TestCase):
     def args(self, **overrides):
         values = dict(ip='127.0.0.1', guid=TEST_GUID, name=TEST_NAME, output=self.output,
                       data_dir=self.data, limit=0, file=None, list=False, min_free_gb=0,
-                      photo_format='both', backlog='download')
+                      include=None, backlog='download')
         values.update(overrides)
         return argparse.Namespace(**values)
 
@@ -171,21 +171,21 @@ class DownloadTests(CameraTestCase):
         self.assertEqual(list(self.files()), [f'{STORAGE:08x}-90000001/20261202/MVI_0002.MP4'])
         self.assertEqual(fake.opcodes.count(0x1009), 1)
 
-    def test_photo_format_selects_jpeg_or_raw_and_keeps_videos(self):
+    def test_include_selects_jpeg_or_raw_with_videos(self):
         for choice, photo in (('jpeg', 'IMG_0001.JPG'), ('raw', 'IMG_0001.CR2')):
             with self.subTest(choice=choice):
                 shutil.rmtree(self.output, ignore_errors=True)
                 shutil.rmtree(self.data, ignore_errors=True)
                 fake = FakeCamera(sample_objects())
-                self.run_sync(fake, photo_format=choice)
+                self.run_sync(fake, include=[choice, 'video'])
                 self.assertEqual(sorted(Path(f).name for f in self.files()),
                                  sorted([photo, 'MVI_0002.MP4']))
                 self.assertEqual(fake.opcodes.count(0x1009), 2)
                 self.assert_read_only(fake)
 
-    def test_photo_format_does_not_block_an_explicit_file(self):
+    def test_include_does_not_block_an_explicit_file(self):
         fake = FakeCamera(sample_objects())
-        self.run_sync(fake, photo_format='jpeg', file='IMG_0001.CR2')
+        self.run_sync(fake, include=['jpeg', 'video'], file='IMG_0001.CR2')
         self.assertEqual([Path(f).name for f in self.files()], ['IMG_0001.CR2'])
 
     def test_limit_inspects_highest_handles_first(self):
@@ -441,11 +441,11 @@ class IncrementalScanTests(CameraTestCase):
         objects = many_objects(20)
         objects.update({0x50 + i: Obj(f'IMG_{1000 + i:04d}.CR2', os.urandom(300), fmt=FMT_CR2,
                                        date=f'20261210T1000{i:02d}') for i in range(4)})
-        self.run_sync(FakeCamera(objects), photo_format='jpeg')   # CR2s cached, not downloaded
+        self.run_sync(FakeCamera(objects), include=['jpeg', 'video'])   # CR2s cached, not downloaded
         objects[0x50] = Obj('IMG_7777.CR2', os.urandom(333), fmt=FMT_CR2, date='20261215T090000')
         fake = FakeCamera(objects)
         with mock.patch.object(eos_sync.random, 'sample', lambda seq, k: []):
-            out = self.run_sync(fake, limit=0, photo_format='both')
+            out = self.run_sync(fake, limit=0, include=None)
         # The CR2s are old (low handles) and not spot-checked: each download must still be
         # preceded by a fresh inspection, which also notices that 0x50 changed.
         ops = [(op, p[0]) for op, _, p in fake.ops if op in (0x1008, 0x1009)]
@@ -458,7 +458,7 @@ class IncrementalScanTests(CameraTestCase):
 
     def test_changed_unchecked_handle_is_caught_before_download(self):
         objects = many_objects(20)
-        self.run_sync(FakeCamera(objects), photo_format='raw')    # JPEGs cached, not downloaded
+        self.run_sync(FakeCamera(objects), include=['raw', 'video'])    # JPEGs cached, not downloaded
         low = min(objects)
         objects[low] = Obj('IMG_8888.JPG', os.urandom(444), date='20261215T090000')
         fake = FakeCamera(objects)

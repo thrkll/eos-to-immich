@@ -4,6 +4,7 @@ import contextlib
 import io
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -251,7 +252,8 @@ class StatsTests(CameraTestCase):
         eos_sync.refresh_status(args)
         stats = args.status.snapshot()['stats']
         self.assertEqual(stats['files'], 3)
-        self.assertEqual(stats['today'], 3)
+        self.assertEqual(sum(n for _, n in stats['recent']), 3)   # all uploaded just now
+        self.assertTrue(all(b % 900 == 0 and b <= time.time() for b, _ in stats['recent']))
         self.assertEqual(stats['kinds'], {'jpeg': 1, 'raw': 1, 'video': 1})
         self.assertEqual(stats['last_capture'], '20261202T080000')
 

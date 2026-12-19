@@ -122,7 +122,7 @@ class FakeActions:
         self.calls = []
 
     def view(self):
-        return {'settings': {'photo_format': 'both'}, 'immich_key_saved': True}
+        return {'settings': {'include': ['jpeg']}, 'immich_key_saved': True}
 
     def set_immich(self, payload):
         self.calls.append(('immich', payload))
@@ -174,7 +174,7 @@ class LanTests(unittest.TestCase):
         for host in (self.host, f'eos-to-immich.local:{self.port}', 'EOS-to-Immich.local'):
             self.assertEqual(self.request('/status.json', host=host)[0], 200, host)
         code, _, body = self.request('/settings.json')
-        self.assertEqual((code, json.loads(body)['settings']), (200, {'photo_format': 'both'}))
+        self.assertEqual((code, json.loads(body)['settings']), (200, {'include': ['jpeg']}))
 
     def test_host_must_name_this_server(self):
         for host in ('evil.example', '192.0.2.77', f'eos-to-immich.local.evil.example:{self.port}'):
@@ -187,7 +187,7 @@ class LanTests(unittest.TestCase):
                  (f'https://{self.host}', 'application/json', 403), ('null', 'application/json', 403),
                  ('same', 'text/plain', 415), ('same', 'application/x-www-form-urlencoded', 415)]
         for origin, kind, expected in cases:
-            code, body = self.post('/api/settings', {'photo_format': 'raw'}, origin, kind)
+            code, body = self.post('/api/settings', {'include': ['raw']}, origin, kind)
             self.assertEqual(code, expected, (origin, kind))
             self.assertIn('error', body)
         self.assertEqual(self.actions.calls, [])
@@ -200,7 +200,7 @@ class LanTests(unittest.TestCase):
         self.assertEqual(self.actions.calls, [])
 
     def test_actions_run_and_errors_are_shown(self):
-        self.assertEqual(self.post('/api/settings', {'photo_format': 'raw'}), (200, {'ok': True}))
+        self.assertEqual(self.post('/api/settings', {'include': ['raw']}), (200, {'ok': True}))
         code, body = self.post('/api/immich', {'url': 'http://x', 'key': 'bad'})
         self.assertEqual((code, body), (400, {'error': 'Immich did not accept this API key.'}))
         self.assertEqual([c[0] for c in self.actions.calls], ['settings', 'immich'])

@@ -10,14 +10,12 @@ import os
 from pathlib import Path
 
 CONFIG_FILE = 'config.json'
-PHOTO_FORMATS = ('both', 'jpeg', 'raw')
 
 # name -> (type, check(value) -> error or None)
 SETTINGS = {
     'immich_url': (str, lambda v: None if v.startswith(('http://', 'https://')) else 'must start with http:// or https://'),
     'immich_allow_http': (bool, None),
     'immich_day_albums': (bool, None),
-    'photo_format': (str, lambda v: None if v in PHOTO_FORMATS else f'must be one of {", ".join(PHOTO_FORMATS)}'),
     'delete_after_upload': (bool, None),
     'output': (str, lambda v: None if v else 'must not be empty'),
     'min_free_gb': ((int, float), lambda v: None if v >= 0 else 'must be nonnegative'),
@@ -51,7 +49,6 @@ def apply(args, settings, explicit):
         elif name == 'min_free_gb':
             value = float(value)
         setattr(args, name, value)
-
 
 
 def validate(settings):

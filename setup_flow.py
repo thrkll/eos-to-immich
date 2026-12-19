@@ -20,17 +20,22 @@ KEY_FILE = 'immich-api-key'
 PAGE_SETTINGS = ('include', 'immich_day_albums', 'delete_after_upload', 'backlog', 'clock_24h')
 
 
+class Unreachable(ActionError):
+    """Immich did not answer at this address."""
+
+
 def normalise_url(text):
+    """The address(es) to try, in order: without http:// or https://, HTTPS first."""
     url = (text or '').strip().rstrip('/')
     if not url:
         raise ActionError('Enter the address of your Immich server.')
-    if '://' not in url:
-        url = 'http://' + url
-    if not url.startswith(('http://', 'https://')):
-        raise ActionError('The Immich address must start with http:// or https://.')
     if url.endswith('/api'):
         url = url[:-4]
-    return url
+    if '://' not in url:
+        return ['https://' + url, 'http://' + url]
+    if not url.startswith(('http://', 'https://')):
+        raise ActionError('The Immich address must start with http:// or https://.')
+    return [url]
 
 
 def write_key(data_dir, key):
@@ -92,7 +97,7 @@ class Actions:
                                   'the permissions listed below.')
             raise ActionError(f'Immich refused the request: {text}')
         except (immich.ImmichError, OSError, ValueError, KeyError) as exc:
-            raise ActionError(f"Couldn't reach Immich at {url}. Check the address and that this "
+            raise Unreachable(f"Couldn't reach Immich at {url}. Check the address and that this "
                               f'server can reach it. ({exc})')
         needed = ['asset.upload'] + (list(immich.ALBUM_PERMISSIONS) if albums else [])
         missing = [] if 'all' in permissions else [p for p in needed if p not in permissions]
@@ -105,12 +110,21 @@ class Actions:
         if 'immich_url' in self.explicit:
             raise ActionError('The Immich address is set by a command-line option and cannot be '
                               'changed here.')
-        url = normalise_url(payload.get('url'))
-        key = (payload.get('key') or '').strip() or self._key()
-        if not key:
-            raise ActionError('Paste an Immich API key.')
+        urls = normalise_url(payload.get('url'))
         saved = self._saved()
-        version, name, permissions = self._check(url, key, saved.get('immich_day_albums', False))
+        key = (payload.get('key') or '').strip()
+        if not key and saved.get('immich_url') in urls:
+            key = self._key()   # the saved key goes only to the address it was saved for
+        if not key:
+            raise ActionError('Paste an Immich API key.' if not self._key() else
+                              'Paste the API key again: a saved key is only used with the same address.')
+        for url in urls:
+            try:
+                version, name, permissions = self._check(url, key, saved.get('immich_day_albums', False))
+                break
+            except Unreachable:
+                if url == urls[-1]:
+                    raise
         write_key(self.data_dir, key)
         saved.update(immich_url=url, immich_allow_http=url.startswith('http://'))
         config.save(self.data_dir, saved)
@@ -163,8 +177,6 @@ class Actions:
             if key and url:
                 self._check(url, key, albums=True)
         merged = dict(saved, **payload)
-        if 'include' in payload:
-            merged.pop('photo_format', None)     # the older setting; include replaces it
         try:
             config.save(self.data_dir, merged)
         except ValueError as exc:

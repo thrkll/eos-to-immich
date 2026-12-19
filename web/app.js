@@ -125,8 +125,11 @@ function renderCamera(st) {
   const last = captureTime(stats.last_capture);
   show('fact-last', !!last);
   if (last) set('last-photo', last);
-  show('fact-today', stats.today !== null && stats.today !== undefined);
-  set('stat-today', stats.today ? plural(stats.today, 'file') : 'None');
+  // "Today" in this browser's time zone: the server sends uploads per quarter hour.
+  const midnight = new Date().setHours(0, 0, 0, 0) / 1000;
+  const today = (stats.recent || []).reduce(function (n, b) { return b[0] >= midnight ? n + b[1] : n; }, 0);
+  show('fact-today', stats.files !== null && stats.files !== undefined);
+  set('stat-today', today ? plural(today, 'file') : 'None');
   show('fact-size', stats.bytes > 0);
   if (stats.bytes > 0) set('stat-size', size(stats.bytes));
   const kinds = stats.kinds || {};

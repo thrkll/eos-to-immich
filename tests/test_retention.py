@@ -94,7 +94,7 @@ class SettingsTests(UploadTestCase):
         self.assertIn('Freed space: removed 1 local copy', out)
 
     def test_invalid_settings_are_refused(self):
-        for bad in ({'colour': 'red'}, {'delete_after_upload': 'yes'}, {'photo_format': 'png'},
+        for bad in ({'colour': 'red'}, {'delete_after_upload': 'yes'}, {'include': ['png']},
                     {'immich_url': 'photos.local'}, {'min_free_gb': True}, [1]):
             self.write(bad)
             code, _, err = self.main('--upload-only', '--immich-url', 'http://x')
@@ -102,11 +102,11 @@ class SettingsTests(UploadTestCase):
             self.assertIn('config.json', err)
 
     def test_save_is_validated_and_private(self):
-        saved = config.save(self.data, {'photo_format': 'raw', 'min_free_gb': 5})
+        saved = config.save(self.data, {'include': ['raw'], 'min_free_gb': 5})
         self.assertEqual(config.load(self.data), saved)
         self.assertEqual((self.data / 'config.json').stat().st_mode & 0o777, 0o600)
         with self.assertRaises(ValueError):
-            config.save(self.data, {'photo_format': 'tiff'})
+            config.save(self.data, {'include': ['tiff']})
         self.assertEqual(config.load(self.data), saved)
 
 

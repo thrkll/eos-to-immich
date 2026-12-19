@@ -25,7 +25,7 @@ Status: early. It has been tested on an EOS 80D and Immich v3.4.2, in supervised
 ## What you need
 
 - A Canon EOS camera with Wi-Fi support (see [which cameras work](#which-cameras-work))
-- An Immich server and an account to upload to
+- An Immich server (tested with v3.4.2) and an account to upload to
 - A computer that stays on, on the same network as the camera, with Linux and Docker. A home server, Raspberry Pi, an old laptop or NAS works well.
 
 ## Setup
@@ -41,7 +41,7 @@ Status: early. It has been tested on an EOS 80D and Immich v3.4.2, in supervised
      -v "$PWD/data:/data" -v "$PWD/photos:/downloads" eos-to-immich
    ```
 
-2. Open http://eos-to-immich.local on your phone or laptop. If the name doesn't resolve on your network, use the server's IP address instead (for example http://192.168.1.20).
+2. Open http://eos-to-immich.local on your phone or laptop. If the name doesn't resolve on your network, use the server's IP address instead (for example http://192.168.1.20). If something else on the server already uses port 80, the page is on port 8765 instead (http://eos-to-immich.local:8765).
 
 3. The page takes you through three steps:
 

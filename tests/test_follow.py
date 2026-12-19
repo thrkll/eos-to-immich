@@ -81,6 +81,35 @@ class FollowTests(CameraTestCase):
                       follow_clock=clock.clock, follow_sleep=clock.sleep)
         self.assertAlmostEqual(args.status.snapshot()['camera']['clock_offset'], 720, delta=10)
 
+    def test_shots_found_after_a_long_gap_do_not_set_the_clock_offset(self):
+        objects = sample_objects()
+
+        def shoot():
+            objects[0x20] = Obj('IMG_0003.JPG', os.urandom(2000))
+        clock = Clock({2: shoot})
+        args, _ = self.follow_args(clock)
+        with mock.patch.object(eos_sync, 'CLOCK_WINDOW', -1):   # every gap counts as too long
+            self.run_sync(FakeCamera(objects), status=args.status, follow=args.follow,
+                          follow_clock=clock.clock, follow_sleep=clock.sleep)
+        self.assertTrue(any(f.name == 'IMG_0003.JPG' for f in self.output.rglob('*.JPG')))
+        self.assertIsNone(args.status.snapshot()['camera']['clock_offset'])
+
+    def test_disk_error_while_watching_is_a_failure_not_the_camera_leaving(self):
+        import errno
+        objects = sample_objects()
+
+        def shoot():
+            objects[0x20] = Obj('IMG_0003.JPG', os.urandom(2000))
+        clock = Clock({2: shoot})
+        real = eos_sync.publish
+
+        def publish(partial, path, sha256):
+            if path.name == 'IMG_0003.JPG':
+                raise OSError(errno.ENOSPC, 'No space left on device')
+            return real(partial, path, sha256)
+        with mock.patch.object(eos_sync, 'publish', publish), self.assertRaises(OSError):
+            self.run_follow(FakeCamera(objects), clock)
+
     def test_files_found_at_connect_do_not_set_the_clock_offset(self):
         clock = Clock()
         args, _ = self.follow_args(clock)
@@ -117,7 +146,7 @@ class FollowTests(CameraTestCase):
         self.assertEqual(clock.now, eos_sync.FOLLOW_QUIET)
         self.assertEqual(fake.opcodes.count(0x1009), 3)         # only the first sync's downloads
 
-    def test_photo_format_applies_to_new_shots(self):
+    def test_include_applies_to_new_shots(self):
         objects = sample_objects()
         fake = FakeCamera(objects)
 
@@ -127,7 +156,7 @@ class FollowTests(CameraTestCase):
         clock = Clock({1: shoot})
         args, _ = self.follow_args(clock)
         self.run_sync(fake, status=args.status, follow=args.follow, follow_clock=clock.clock,
-                      follow_sleep=clock.sleep, photo_format='raw')
+                      follow_sleep=clock.sleep, include=['raw', 'video'])
         self.assertEqual(sorted(p.name for p in self.output.rglob('IMG_0003.*')), ['IMG_0003.CR2'])
 
     def test_deleted_files_end_following(self):

@@ -60,8 +60,10 @@ class ActionsTests(unittest.TestCase):
         self.assertNotIn(KEY, json.dumps(view))
         self.assertNotIn(KEY, json.dumps(result))
 
-    def test_address_without_scheme_gets_http(self):
-        self.assertEqual(setup_flow.normalise_url(' 192.168.1.5:2283/ '), 'http://192.168.1.5:2283')
+    def test_address_without_scheme_tries_https_then_http(self):
+        self.assertEqual(setup_flow.normalise_url(' 192.168.1.5:2283/ '),
+                         ['https://192.168.1.5:2283', 'http://192.168.1.5:2283'])
+        self.assertEqual(setup_flow.normalise_url('http://192.168.1.5:2283/api'), ['http://192.168.1.5:2283'])
         with self.assertRaises(ActionError):
             setup_flow.normalise_url('')
         with self.assertRaises(ActionError):
@@ -86,13 +88,26 @@ class ActionsTests(unittest.TestCase):
         with self.assertRaisesRegex(ActionError, 'Paste'):
             setup_flow.Actions(self.data / 'other', (), self.status).set_immich({'url': 'http://x', 'key': ''})
 
+    def test_saved_key_is_never_sent_to_a_new_address(self):
+        with FakeImmich() as server:
+            self.actions().set_immich({'url': server.url, 'key': KEY})
+            with FakeImmich() as other:
+                with self.assertRaisesRegex(ActionError, 'same address'):
+                    self.actions().set_immich({'url': other.url, 'key': ''})
+                self.assertEqual(other.requests, [])
+        self.assertEqual(config.load(self.data)['immich_url'], server.url)
+
+    def test_bare_address_falls_back_to_http(self):
+        with FakeImmich() as server:
+            bare = server.url.split('://', 1)[1]
+            self.actions().set_immich({'url': bare, 'key': KEY})
+        self.assertEqual(config.load(self.data)['immich_url'], server.url)
+
     def test_settings_are_validated_and_saved(self):
-        config.save(self.data, {'photo_format': 'raw'})          # older setting, replaced by include
         result = self.actions().save_settings({'include': ['raw', 'video'], 'delete_after_upload': True,
                                                'backlog': 'skip'})
         self.assertEqual(result['settings']['include'], ['raw', 'video'])
         self.assertEqual(config.load(self.data)['backlog'], 'skip')
-        self.assertNotIn('photo_format', config.load(self.data))
         self.assertEqual(self.requests, [1])            # first backlog choice: try a sync now
         self.actions().save_settings({'include': ['jpeg']})
         self.assertEqual(self.requests, [1])
@@ -192,10 +207,10 @@ class FirstRunTests(CameraTestCase):
         fake = FakeCamera(sample_objects())
         args = self.watch_args()
         self.run_pass(fake, args)
-        config.save(self.data, {'backlog': 'skip', 'photo_format': 'jpeg'})
+        config.save(self.data, {'backlog': 'skip', 'include': ['jpeg']})
         fake = FakeCamera(sample_objects())
         self.assertTrue(self.run_pass(fake, args))
-        self.assertEqual((args.backlog, args.photo_format), ('skip', 'jpeg'))
+        self.assertEqual((args.backlog, args.include), ('skip', ['jpeg']))
         self.assertIn(0x1008, fake.opcodes)
         catalog = Catalog(self.data / 'state.sqlite3')
         try:
@@ -221,8 +236,7 @@ class IncludeTests(CameraTestCase):
                 eos_sync.parse_include(bad)
         args = self.args(include=['jpeg'])
         self.assertEqual(eos_sync.included(args), eos_sync.JPEG)
-        self.assertEqual(eos_sync.included(self.args(include=None, photo_format='raw')),
-                         eos_sync.RAW | eos_sync.VIDEO)
+        self.assertEqual(eos_sync.included(self.args(include=None)), eos_sync.MEDIA)
 
     def test_videos_can_be_left_out(self):
         fake = FakeCamera(sample_objects())

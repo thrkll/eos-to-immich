@@ -34,8 +34,8 @@ def _initial():
         'immich': {'enabled': False, 'state': 'unknown', 'last_pass': None, 'last_success': None,
                    'last_error': None},
         'storage': {'free': None, 'min_free': None, 'as_of': None},
-        # Backed-up totals from the catalog; 'speed' is the last transfer in bytes/s.
-        'stats': {'files': None, 'bytes': None, 'today': None, 'last_capture': None, 'kinds': {}, 'speed': None},
+        # Backed-up totals from the catalog ('recent': uploads per quarter hour, see Catalog.stats); 'speed' is the last transfer in bytes/s.
+        'stats': {'files': None, 'bytes': None, 'recent': [], 'last_capture': None, 'kinds': {}, 'speed': None},
         # Watch mode: what setup still needs (immich, paired, backlog, complete).
         'setup': None,
     }
