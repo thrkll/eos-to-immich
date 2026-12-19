@@ -4,11 +4,10 @@ Automatic backup from a Canon EOS camera to [Immich](https://immich.app), over y
 
 Phones back up their photos on their own; cameras usually don't, and the photos sit on the memory card until someone gets the card reader out. This software makes a Canon EOS camera behave a bit more like a phone. It runs on a server or an old laptop on your local network, pairs with the camera the same way the Canon phone app does, and copies new photos and videos to your Immich server when you switch the camera on. No Canon software or cloud service involved.
 
-```mermaid
-flowchart LR
-    A[Canon EOS camera] -- Wi-Fi --> B[EOS to Immich]
-    B -- original files --> C[Immich]
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/diagram-dark.png">
+  <img src=".github/diagram-light.png" width="673" alt="Canon EOS camera, over Wi-Fi, to EOS to Immich, which sends the original files to Immich">
+</picture>
 
 What it does:
 
