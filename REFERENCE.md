@@ -2,6 +2,10 @@
 
 You don't need this if you use the web page. It covers running `eos_sync.py` by hand and how it behaves.
 
+## Building the image yourself
+
+The published image is built from the `Dockerfile` for amd64, arm64 and armv7. To build your own, clone the repository, run `docker build -t eos-to-immich .`, and change `image:` in `docker-compose.yml` to `eos-to-immich`.
+
 ## Running without Docker
 
 Python 3.9+, no dependencies.
@@ -63,4 +67,4 @@ All with a Canon EOS 80D and Immich v3.4.2, in supervised runs:
 - Upload, albums per day and deleting the server's copy afterwards
 - Setup from the web page in Docker, with an existing pairing
 
-Not tested yet: other cameras, MOV and HEIF files, files over 4 GiB, pairing a camera for the first time from the web page, long unattended runs, Docker Compose and restarts after a reboot.
+Not tested yet: other cameras, MOV and HEIF files, files over 4 GiB, pairing a camera for the first time from the web page, long unattended runs, the arm images and restarts after a reboot.

@@ -1,0 +1,11 @@
+services:
+  eos-to-immich:
+    image: ghcr.io/thrkll/eos-to-immich:latest
+    container_name: eos-to-immich
+    restart: unless-stopped
+    # Host networking: the camera announces itself with multicast, and the page is
+    # served on port 80 (8765 if that is taken) as eos-to-immich.local.
+    network_mode: host
+    volumes:
+      - ./data:/data          # settings and camera pairing: keep this folder
+      - ./photos:/downloads   # copies waiting for upload

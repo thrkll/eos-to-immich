@@ -32,13 +32,12 @@ Status: early. It has been tested on an EOS 80D and Immich v3.4.2, in supervised
 1. Start the container on the server:
 
    ```sh
-   git clone https://github.com/thrkll/eos-to-immich.git
-   cd eos-to-immich
-   docker build -t eos-to-immich .
-   mkdir -p data photos
-   docker run -d --name eos-to-immich --restart unless-stopped --network host \
-     -v "$PWD/data:/data" -v "$PWD/photos:/downloads" eos-to-immich
+   mkdir -p eos-to-immich/data eos-to-immich/photos && cd eos-to-immich
+   curl -fsSLO https://raw.githubusercontent.com/thrkll/eos-to-immich/main/docker-compose.yml
+   docker compose up -d
    ```
+
+   The `data` folder holds the settings and the camera pairing, so keep it. To update later: `docker compose pull && docker compose up -d`.
 
 2. Open http://eos-to-immich.local on your phone or laptop. If the name doesn't resolve on your network, use the server's IP address instead (for example http://192.168.1.20). If something else on the server already uses port 80, the page is on port 8765 instead (http://eos-to-immich.local:8765).
 
