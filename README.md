@@ -14,7 +14,7 @@ What it does:
 - Copies new photos within a few seconds of the camera joining your network, including ones you take while it stays on.
 - Uploads the original files (JPEG, RAW and/or video, your choice), optionally into an Immich album per day.
 - Only reads from the camera. Nothing on the card is ever deleted or changed.
-- Never wakes the camera up, and lets it go back to sleep about a minute after your last shot.
+- Never wakes the camera up, and lets it go to sleep on its own auto power off setting.
 - Has a small web page for setup and status, so you don't need a terminal after starting it.
 
 ![The status page](.github/screenshot.png)
