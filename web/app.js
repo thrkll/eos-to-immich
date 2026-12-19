@@ -356,8 +356,10 @@ function route(st) {
   const setup = st.setup;
   const inSetup = !!setup && !setup.complete;
   const inSettings = !inSetup && !!setup && location.hash === '#settings';
-  document.getElementById('view-setup').hidden = !inSetup;
-  document.getElementById('view-settings').hidden = !inSettings;
+  const locked = !!window.eosLocked && (inSetup || inSettings);   // set by setup.js
+  document.getElementById('view-unlock').hidden = !locked;
+  document.getElementById('view-setup').hidden = !inSetup || locked;
+  document.getElementById('view-settings').hidden = !inSettings || locked;
   document.getElementById('view-home').hidden = inSetup || inSettings;
   document.getElementById('open-settings').hidden = !setup || inSetup || inSettings;
   document.getElementById('back').hidden = !inSettings;
@@ -474,6 +476,7 @@ renderFaq();
 document.getElementById('open-settings').addEventListener('click', function () { location.hash = '#settings'; });
 document.getElementById('back').addEventListener('click', function () { location.hash = ''; });
 window.addEventListener('hashchange', function () { if (lastStatus) render(lastStatus); window.scrollTo(0, 0); });
+window.eosRender = function () { if (lastStatus) render(lastStatus); };
 poll();
 setInterval(function () { if (!document.hidden) poll(); }, POLL_MS);
 document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });

@@ -262,3 +262,7 @@ label.row { cursor: pointer; }
 @keyframes pulse { 50% { opacity: .45; } }
 @media (prefers-reduced-motion: reduce) { *, *::after { animation: none !important; transition: none !important; } }
 .save .btn-quiet { margin-left: auto; }
+.unlock { margin-top: 24px; }
+.unlock h2 { margin: 0 0 4px; }
+.unlock .muted { margin: 0 0 16px; }
+.unlock .hint { margin-top: 16px; }

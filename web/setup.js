@@ -18,6 +18,7 @@
                                    body: JSON.stringify(payload), cache: 'no-store'});
     let body = {};
     try { body = await res.json(); } catch (e) { /* no body */ }
+    if (res.status === 401 && body.locked) loadView();   // logged out (e.g. after a restart)
     if (!res.ok) throw new Error(body.error || 'The server answered ' + res.status + '.');
     return body;
   }
@@ -25,9 +26,14 @@
   async function loadView() {
     const res = await fetch('/settings.json', {cache: 'no-store'});
     if (!res.ok) return;
-    view = await res.json();
-    fill();
+    const got = await res.json();
+    window.eosLocked = !!got.locked;
+    if (!got.locked) {
+      view = got;
+      fill();
+    }
     if (last) render(last);
+    if (window.eosRender) window.eosRender();
   }
 
   function includeOf(s) {
@@ -60,6 +66,11 @@
     $('set-clock').disabled = fixed.includes('clock_24h');
     $('set-url-input').value = s.immich_url || '';
     $('set-immich-change').hidden = fixed.includes('immich_url');
+    $('set-password-state').textContent = view.password
+      ? 'On: needed to change these settings'
+      : 'Off: anyone on your home network can change these settings';
+    $('set-password-change').textContent = view.password ? 'Change' : 'Set';
+    $('set-password-remove').hidden = !view.password;
   }
 
   function uses12h() {
@@ -264,6 +275,54 @@
       message('set-immich-error', err.message);
     } finally {
       button.disabled = false;
+    }
+  });
+
+  // ---- Page password
+  $('unlock-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    message('unlock-error', '');
+    const button = $('unlock-save');
+    button.disabled = true;
+    try {
+      await post('/api/login', {password: $('unlock-input').value});
+      $('unlock-input').value = '';
+      await loadView();
+    } catch (err) {
+      message('unlock-error', err.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  const closePassword = () => {
+    $('set-password-input').value = '';
+    show('set-password-form', false);
+    show('set-password-change', true);
+    message('set-password-error', '');
+  };
+  $('set-password-change').addEventListener('click', () => {
+    show('set-password-form', true);
+    show('set-password-change', false);
+    $('set-password-input').focus();
+  });
+  $('set-password-cancel').addEventListener('click', closePassword);
+  async function savePassword(password, done) {
+    try {
+      await post('/api/password', {password});
+      closePassword();
+      await loadView();
+      toast(done);
+    } catch (err) {
+      message('set-password-error', err.message);
+    }
+  }
+  $('set-password-form').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    savePassword($('set-password-input').value || ' ', 'Password saved');
+  });
+  $('set-password-remove').addEventListener('click', () => {
+    if (window.confirm('Remove the password? Anyone on your network can then change settings.')) {
+      savePassword('', 'Password removed');
     }
   });
 

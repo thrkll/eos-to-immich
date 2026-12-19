@@ -215,6 +215,90 @@ class LanTests(unittest.TestCase):
         ipaddress.IPv4Address(dashboard.lan_address('127.0.0.1'))
 
 
+class PasswordTests(LanTests):
+    """The optional page password (the LanTests above also run here, with none set)."""
+
+    def setUp(self):
+        self.data = tempfile.TemporaryDirectory()
+        self.addCleanup(self.data.cleanup)
+        self.lock = dashboard.PageLock(self.data.name)
+        self.status = status.Status()
+        self.actions = FakeActions()
+        try:
+            self.server = dashboard.start(self.status, 0, '127.0.0.2', self.actions, lock=self.lock)
+        except OSError as exc:
+            self.skipTest(f'127.0.0.2 not usable here: {exc}')
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.port = self.server.server_address[1]
+        self.host = f'127.0.0.2:{self.port}'
+        patcher = mock.patch('dashboard.time.sleep')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_page_is_open_on_the_lan_address_and_name(self):
+        self.assertEqual(self.request('/status.json')[0], 200)
+
+    def session_post(self, path, payload, cookie):
+        headers = {'Content-Type': 'application/json', 'Origin': f'http://{self.host}'}
+        if cookie:
+            headers['Cookie'] = cookie
+        code, hdrs, raw = self.request(path, 'POST', None, json.dumps(payload).encode(), headers)
+        return code, json.loads(raw), hdrs.get('Set-Cookie', '').split(';')[0]
+
+    def settings(self, cookie=None):
+        return json.loads(self.request('/settings.json', headers={'Cookie': cookie} if cookie else {})[2])
+
+    def test_no_password_by_default(self):
+        self.assertIs(self.settings()['password'], False)
+        self.assertEqual(self.post('/api/settings', {'include': ['raw']}), (200, {'ok': True}))
+
+    def test_password_locks_settings_but_not_the_status(self):
+        code, body, cookie = self.session_post('/api/password', {'password': 'hunter22'}, None)
+        self.assertEqual((code, body['password']), (200, True))
+        self.assertTrue(cookie.startswith(dashboard.COOKIE + '='))
+        stored = Path(self.data.name, dashboard.PASSWORD_FILE)
+        self.assertEqual(stored.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn('hunter22', stored.read_text())
+        # The one who set it stays logged in; anyone else is locked out of settings only.
+        self.assertIs(self.settings(cookie)['password'], True)
+        self.assertEqual(self.settings(), {'locked': True})
+        self.assertEqual(self.request('/status.json')[0], 200)
+        for path in ('/api/settings', '/api/immich', '/api/forget-camera', '/api/password'):
+            code, body = self.post(path, {'password': ''} if path == '/api/password' else {})
+            self.assertEqual((code, body.get('locked')), (401, True), path)
+        self.assertEqual(self.actions.calls, [])
+        self.assertTrue(stored.exists())
+        # Wrong password, a forged session, then the right password.
+        self.assertEqual(self.session_post('/api/login', {'password': 'nope'}, None)[:2],
+                         (403, {'error': 'Wrong password.'}))
+        self.assertEqual(self.settings(dashboard.COOKIE + '=forged'), {'locked': True})
+        code, _, second = self.session_post('/api/login', {'password': 'hunter22'}, None)
+        self.assertEqual(code, 200)
+        self.assertEqual(self.session_post('/api/settings', {'include': ['raw']}, second)[0], 200)
+
+    def test_changing_the_password_ends_other_logins_and_removing_it_unlocks(self):
+        _, _, first = self.session_post('/api/password', {'password': 'one-pass'}, None)
+        _, _, other = self.session_post('/api/login', {'password': 'one-pass'}, None)
+        _, _, first = self.session_post('/api/password', {'password': 'two-pass'}, first)
+        self.assertEqual(self.settings(other), {'locked': True})
+        self.assertEqual(self.session_post('/api/password', {'password': 'ab'}, first)[0], 400)
+        code, body, _ = self.session_post('/api/password', {'password': ''}, first)
+        self.assertEqual((code, body['password']), (200, False))
+        self.assertIs(self.settings()['password'], False)
+
+    def test_deleting_the_file_removes_a_forgotten_password(self):
+        self.session_post('/api/password', {'password': 'forgotten'}, None)
+        self.assertEqual(self.settings(), {'locked': True})
+        Path(self.data.name, dashboard.PASSWORD_FILE).unlink()
+        self.assertIs(self.settings()['password'], False)
+
+    def test_unreadable_password_file_keeps_it_locked(self):
+        Path(self.data.name, dashboard.PASSWORD_FILE).write_text('garbage')
+        self.assertEqual(self.session_post('/api/login', {'password': 'garbage'}, None)[0], 403)
+        self.assertEqual(self.settings(), {'locked': True})
+
+
 class CliTests(unittest.TestCase):
     def run_cli(self, *extra):
         with mock.patch.object(sys, 'argv', ['eos_sync.py', '--ip', '127.0.0.1', *extra]), \

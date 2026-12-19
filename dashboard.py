@@ -3,16 +3,24 @@
 GET requests only read the in-memory status and saved settings; they never contact
 the camera or Immich. Changes are JSON POSTs handled by eos_sync's `actions`.
 
-There is no password: anyone on the local network may change settings, and the page
-says so. What is checked protects against other web sites, not people on the network:
-the Host header must name this server (DNS rebinding), and changes must come from
-this page (same Origin, JSON body). The Immich API key is never sent back.
+By default there is no password: anyone on the local network may change settings,
+and the page says so. A password can be set from the page (PageLock); then settings
+are only shown and changed after logging in, while the status stays readable.
+Always checked, against other web sites: the Host header must name this server
+(DNS rebinding), and changes must come from this page (same Origin, JSON body).
+The Immich API key and the password are never sent back.
 """
+import hashlib
+import hmac
 import ipaddress
 import json
+import os
+import secrets
 import socket
 import sys
 import threading
+import time
+from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -63,6 +71,82 @@ def lan_address(towards='192.0.2.1'):
         probe.close()
 
 
+PASSWORD_FILE = 'page-password'
+COOKIE = 'eos_session'
+ITERATIONS = 300_000
+
+
+class PageLock:
+    """The optional page password, saved as a salted PBKDF2 hash in DATA_DIR/page-password.
+
+    Deleting that file removes the password (the way back if it is forgotten). Logins
+    are kept in memory only, so they end when the program restarts.
+    """
+
+    def __init__(self, data_dir):
+        self.path = Path(data_dir) / PASSWORD_FILE
+        self.sessions = set()
+        self.guard = threading.Lock()
+
+    def enabled(self):
+        return self.path.exists()
+
+    def allowed(self, token):
+        if not self.enabled():
+            return True
+        with self.guard:
+            return token in self.sessions
+
+    def _matches(self, password):
+        try:
+            name, rounds, salt, digest = self.path.read_text(encoding='ascii').strip().split('$')
+            expected = bytes.fromhex(digest)
+            got = hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), int(rounds))
+        except (OSError, ValueError):
+            return False            # unreadable: no password matches until the file is removed
+        return name == 'pbkdf2-sha256' and hmac.compare_digest(got, expected)
+
+    def _new_session(self):
+        token = secrets.token_urlsafe(32)
+        with self.guard:
+            self.sessions.add(token)
+        return token
+
+    def login(self, password):
+        """-> a session token, or None (after a pause, to slow down guessing)."""
+        if isinstance(password, str) and self._matches(password):
+            return self._new_session()
+        time.sleep(1)
+        return None
+
+    def set(self, password):
+        """Save a new password; other logins end. -> a session token for the caller."""
+        salt = secrets.token_bytes(16)
+        digest = hashlib.pbkdf2_hmac('sha256', password.encode(), salt, ITERATIONS)
+        temp = self.path.with_name(PASSWORD_FILE + '.tmp')
+        try:
+            temp.unlink()           # O_CREAT only applies the mode to a new file
+        except FileNotFoundError:
+            pass
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w', encoding='ascii') as handle:
+            handle.write(f'pbkdf2-sha256${ITERATIONS}${salt.hex()}${digest.hex()}\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, self.path)
+        with self.guard:
+            self.sessions.clear()
+        return self._new_session()
+
+    def clear(self):
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+        with self.guard:
+            self.sessions.clear()
+
+
 class ActionError(Exception):
     """A change the user asked for could not be made; the message is shown on the page."""
 
@@ -71,7 +155,7 @@ class ActionError(Exception):
         self.code = code
 
 
-def make_handler(status, files, actions=None, extra_hosts=()):
+def make_handler(status, files, actions=None, extra_hosts=(), lock=None):
     allowed_hosts = LOCAL_NAMES | {h.lower() for h in extra_hosts}
 
     class Handler(BaseHTTPRequestHandler):
@@ -99,6 +183,44 @@ def make_handler(status, files, actions=None, extra_hosts=()):
         def _host_ok(self):
             return _host_name(self.headers.get('Host')) in allowed_hosts
 
+        def _token(self):
+            try:
+                morsel = SimpleCookie(self.headers.get('Cookie') or '').get(COOKIE)
+            except CookieError:
+                return None
+            return morsel.value if morsel else None
+
+        def _unlocked(self):
+            return lock is None or lock.allowed(self._token())
+
+        def _session(self, code, value, token):
+            cookie = f'{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict'
+            body = json.dumps(value, separators=(',', ':')).encode()
+            return self._send(code, body, 'application/json', extra=[('Set-Cookie', cookie)])
+
+        def _password(self, payload):
+            if lock is None:
+                return self._json(404, {'error': 'Not found.'})
+            if self.path.partition('?')[0] == '/api/login':
+                token = lock.login(payload.get('password'))
+                if token is None:
+                    return self._json(403, {'error': 'Wrong password.'})
+                return self._session(200, {'ok': True}, token)
+            if not self._unlocked():
+                return self._json(401, {'error': 'Enter the password first.', 'locked': True})
+            new = payload.get('password')
+            if not isinstance(new, str):
+                return self._json(400, {'error': 'Expected a password.'})
+            if not new:
+                lock.clear()
+                status.event('Page password removed', summary=True)
+                return self._json(200, {'ok': True, 'password': False})
+            if len(new) < 4:
+                return self._json(400, {'error': 'Use at least 4 characters.'})
+            token = lock.set(new)
+            status.event('Page password set', summary=True)
+            return self._session(200, {'ok': True, 'password': True}, token)
+
         def do_GET(self):
             if not self._host_ok():
                 return self._send(403, b'Forbidden\n', 'text/plain; charset=utf-8')
@@ -106,7 +228,9 @@ def make_handler(status, files, actions=None, extra_hosts=()):
             if path == '/status.json':
                 return self._json(200, status.snapshot())
             if path == '/settings.json' and actions is not None:
-                return self._json(200, actions.view())
+                if not self._unlocked():
+                    return self._json(200, {'locked': True})
+                return self._json(200, dict(actions.view(), password=bool(lock and lock.enabled())))
             if path in files:
                 return self._send(200, *files[path])
             return self._send(404, b'Not found\n', 'text/plain; charset=utf-8')
@@ -135,6 +259,10 @@ def make_handler(status, files, actions=None, extra_hosts=()):
                 return self._json(400, {'error': 'Invalid JSON.'})
             if not isinstance(payload, dict):
                 return self._json(400, {'error': 'Expected a JSON object.'})
+            if self.path.partition('?')[0] in ('/api/login', '/api/password'):
+                return self._password(payload)
+            if not self._unlocked():
+                return self._json(401, {'error': 'Enter the password first.', 'locked': True})
             handler = {'/api/immich': 'set_immich', '/api/settings': 'save_settings',
                        '/api/forget-camera': 'forget_camera'}.get(
                 self.path.partition('?')[0])
@@ -185,18 +313,19 @@ def check_host(host):
         raise ValueError('--dashboard-bind needs one specific address (0.0.0.0 would listen everywhere)')
 
 
-def start(status, port, host='127.0.0.1', actions=None, names=(), server=None):
+def start(status, port, host='127.0.0.1', actions=None, names=(), server=None, lock=None):
     """Serve in a daemon thread; returns the server (call shutdown() to stop it).
 
     host is 127.0.0.1 or one specific IPv4 address of this computer (not 0.0.0.0).
     names: extra host names the page may be opened under (e.g. eos-to-immich.local).
     server: one already opened by bind(); host and port are then taken from it.
+    lock: a PageLock, for the optional page password.
     """
     if server is None:
         check_host(host)
         server = Server((host, port), BaseHTTPRequestHandler)
     host = server.server_address[0]
     files = {path: ((WEB / name).read_bytes(), kind) for path, (name, kind) in FILES.items()}
-    server.RequestHandlerClass = make_handler(status, files, actions, extra_hosts=(host, *names))
+    server.RequestHandlerClass = make_handler(status, files, actions, extra_hosts=(host, *names), lock=lock)
     threading.Thread(target=server.serve_forever, name='dashboard', daemon=True).start()
     return server

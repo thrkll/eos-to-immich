@@ -31,7 +31,9 @@ import watch
 from catalog import STATE_FILE, Catalog
 
 NAME = 'EOS-Immich'
-OK = 0x2001
+OK = 0x2001              # PTP response: OK
+UNKNOWN_SIZE = 0xFFFFFFFFFFFFFFFF   # PTP: length not reported (data phase, storage space)
+MIB = 1024 * 1024
 JPEG = {'.jpg', '.jpeg', '.hif', '.heif', '.heic'}   # 'jpeg' also covers HEIF (newer bodies)
 RAW = {'.cr2', '.cr3'}
 VIDEO = {'.mp4', '.mov'}
@@ -121,7 +123,7 @@ def load_identity(data_dir, guid=None, name=None):
 def read_exact(sock, size):
     data = bytearray()
     while len(data) < size:
-        chunk = sock.recv(min(size - len(data), 1024 * 1024))
+        chunk = sock.recv(min(size - len(data), MIB))
         if not chunk:
             raise ConnectionError('Camera closed the connection')
         data.extend(chunk)
@@ -141,7 +143,7 @@ def header(sock):
 
 def small_packet(sock):
     kind, size = header(sock)
-    if size > 1024 * 1024:
+    if size > MIB:
         raise ValueError('Unexpected large handshake packet')
     return kind, read_exact(sock, size)
 
@@ -216,15 +218,15 @@ class Camera:
                 if packet_tx != tx:
                     raise ValueError('Data transaction mismatch')
                 remaining = length - 4
-                if sink is None and total + remaining > 32 * 1024 * 1024:
+                if sink is None and total + remaining > 32 * MIB:
                     raise ValueError('Metadata exceeds 32 MiB')
                 while remaining:
-                    chunk = read_exact(self.cmd, min(remaining, 1024 * 1024))
+                    chunk = read_exact(self.cmd, min(remaining, MIB))
                     data.write(chunk)
                     remaining -= len(chunk)
                     total += len(chunk)
                 continue
-            if length > 1024 * 1024:
+            if length > MIB:
                 raise ValueError('Unexpected control packet size')
             body = read_exact(self.cmd, length)
             if kind == 9:
@@ -237,7 +239,7 @@ class Camera:
                     raise ValueError('Response transaction mismatch')
                 if code != OK:
                     raise PTPError(opcode, code)
-                if expected is not None and expected != 0xFFFFFFFFFFFFFFFF and total != expected:
+                if expected is not None and expected != UNKNOWN_SIZE and total != expected:
                     raise ValueError(f'Data length mismatch: {total} != {expected}')
                 return data.getvalue() if sink is None else total
             elif kind == 13:
@@ -289,9 +291,8 @@ def device_info(data):
 def storage_info(data):
     """Capacity and free space in bytes from a StorageInfo dataset (None when unreported)."""
     capacity, free = struct.unpack_from('<QQ', data, 6)
-    unknown = 0xFFFFFFFFFFFFFFFF
-    return {'capacity': None if capacity in (0, unknown) else capacity,
-            'free': None if free == unknown else free}
+    return {'capacity': None if capacity in (0, UNKNOWN_SIZE) else capacity,
+            'free': None if free == UNKNOWN_SIZE else free}
 
 
 def camera_details(camera):
@@ -366,7 +367,7 @@ class HashingSink:
 def file_sha256(path):
     digest = hashlib.sha256()
     with open(path, 'rb') as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b''):
+        for block in iter(lambda: handle.read(MIB), b''):
             digest.update(block)
     return digest.hexdigest()
 
@@ -477,7 +478,7 @@ def fetch(camera, catalog, args, st, storage, handle, info, min_free):
               f'saved this original as {path.name}', flush=True)
     print(f'Saved {path} ({elapsed:.1f}s, {size / 1048576 / max(elapsed, .001):.2f} MiB/s)', flush=True)
     st.event(f'Downloaded {name} ({size / 1048576:.1f} MiB)')
-    if size >= 1024 * 1024 and elapsed > 0:      # small files say little about speed
+    if size >= MIB and elapsed > 0:      # small files say little about speed
         st.update('stats', speed=size / elapsed)
     return 'downloaded'
 
@@ -515,7 +516,7 @@ def wanted(name, size, args):
 
 def camera_gone(exc):
     """True if exc means the camera stopped answering (off, out of range), not a local problem."""
-    if isinstance(exc, (PTPError, ValueError, struct.error, socket.timeout, ConnectionError)):
+    if isinstance(exc, (PTPError, ValueError, struct.error, socket.timeout, TimeoutError, ConnectionError)):
         return True
     return isinstance(exc, OSError) and exc.errno in (
         errno.ETIMEDOUT, errno.EHOSTUNREACH, errno.ENETUNREACH, errno.EHOSTDOWN, errno.ENETDOWN, errno.EPIPE)
@@ -1262,7 +1263,8 @@ def run_watch(args):
         actions = setup_flow.Actions(args.data_dir, args.explicit, st,
                                      request_sync=lambda: watcher_box and watcher_box[0].request(),
                                      forget_camera=lambda: forget_box and forget_box[0]())
-        server = dashboard.start(st, port, actions=actions, names=names, server=args.web_server)
+        lock = dashboard.PageLock(args.data_dir)
+        server = dashboard.start(st, port, actions=actions, names=names, server=args.web_server, lock=lock)
         suffix = '' if port == 80 else f':{port}'
         if names:
             try:
@@ -1270,7 +1272,9 @@ def run_watch(args):
             except OSError as exc:
                 log(f'Could not announce {mdns.NAME} ({exc}); use the address instead')
             log(f'Open http://{mdns.NAME}{suffix} or http://{bind}{suffix} on a phone or computer on '
-                'this network. No password: anyone on the network can open it and change the settings.')
+                'this network. ' + ('Settings are protected by the page password.' if lock.enabled() else
+                                    'No password: anyone on the network can open it and change the settings '
+                                    '(you can set a password on the page).'))
         else:
             log(f'Status page: http://{bind}{suffix}/')
     try:
