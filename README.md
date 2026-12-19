@@ -55,13 +55,6 @@ After the setup, switching the camera on within reach of that network is enough.
 
 The API key only needs the `asset.upload` permission. For albums per day, add `album.read`, `album.create` and `albumAsset.create`. It never needs permission to delete anything.
 
-A few notes:
-
-- The page has no password. Anyone on your local network can open it and change the settings.
-- `--network host` is needed because the camera announces itself with multicast.
-- The container starts as root only to open port 80, then switches to the owner of the `data` folder.
-- Keep the `data` folder around, it holds the camera pairing.
-
 ## Which cameras work?
 
 So far only the EOS 80D has actually been tested. Based on Canon's manuals, my expectations for other models:
