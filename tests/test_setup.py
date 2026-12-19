@@ -257,6 +257,8 @@ class PortAndUserTests(unittest.TestCase):
     def test_root_continues_as_the_data_folder_owner(self):
         with tempfile.TemporaryDirectory() as tmp:
             owner = os.stat(tmp)
+            if owner.st_uid == 0:
+                self.skipTest('tests run as root: the folder owner is root, so nothing is dropped')
             with mock.patch.object(eos_sync.os, 'geteuid', return_value=0), \
                     mock.patch.object(eos_sync.os, 'setgroups') as groups, \
                     mock.patch.object(eos_sync.os, 'setgid') as gid, \

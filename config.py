@@ -91,6 +91,7 @@ def save(data_dir, settings):
     path = Path(data_dir) / CONFIG_FILE
     temp = path.with_name(CONFIG_FILE + '.tmp')
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
     with os.fdopen(fd, 'w', encoding='utf-8') as handle:
         json.dump(clean, handle, indent=2, sort_keys=True)
         handle.write('\n')

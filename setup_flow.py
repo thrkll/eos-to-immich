@@ -43,6 +43,7 @@ def write_key(data_dir, key):
     path = Path(data_dir) / KEY_FILE
     temp = path.with_name(KEY_FILE + '.tmp')
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
     with os.fdopen(fd, 'w') as handle:
         handle.write(key + '\n')
         handle.flush()

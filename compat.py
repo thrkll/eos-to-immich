@@ -36,6 +36,7 @@ def record(data_dir, **fields):
         path = _path(data_dir)
         temp = f'{path}.tmp'
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(fd, 0o600)
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
             json.dump(data, handle, indent=2, sort_keys=True)
             handle.write('\n')

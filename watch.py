@@ -102,6 +102,7 @@ class CameraAddress:
             return
         temp = f'{self.path}.tmp'
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(fd, 0o600)
         with os.fdopen(fd, 'w', encoding='utf-8') as handle:
             json.dump({'ip': self.ip, 'uuid': self.uuid}, handle, indent=2)
             handle.flush()

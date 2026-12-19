@@ -308,16 +308,16 @@ def upload_pending(catalog, client, sleep=time.sleep, log=print, day_albums=Fals
         batch = ready[start:start + CHECK_BATCH]
         found.update(_retry(lambda: client.bulk_check([(str(r['id']), s) for r, s in batch]), sleep, log))
     for index, (row, sha1) in enumerate(ready):
-        check = found.get(str(row['id']), {})
-        if check.get('action') == 'reject' and check.get('reason') == 'duplicate' and check.get('assetId'):
-            note = 'existing asset is in the Immich trash' if check.get('isTrashed') else None
-            catalog.upload_result(row['id'], 'duplicate', check['assetId'], note)
+        result = found.get(str(row['id']), {})
+        if result.get('action') == 'reject' and result.get('reason') == 'duplicate' and result.get('assetId'):
+            note = 'existing asset is in the Immich trash' if result.get('isTrashed') else None
+            catalog.upload_result(row['id'], 'duplicate', result['assetId'], note)
             log(f'Already in Immich: {row["filename"]}', flush=True)
             duplicates += 1
             continue
-        if check.get('action') == 'reject':
-            catalog.upload_result(row['id'], 'failed', error=f'rejected by Immich: {check.get("reason")}')
-            log(f'Immich rejected {row["filename"]}: {check.get("reason")}', flush=True)
+        if result.get('action') == 'reject':
+            catalog.upload_result(row['id'], 'failed', error=f'rejected by Immich: {result.get("reason")}')
+            log(f'Immich rejected {row["filename"]}: {result.get("reason")}', flush=True)
             failed += 1
             continue
         log(f'Uploading {row["filename"]}: {row["size"] / 1048576:.2f} MiB', flush=True)
