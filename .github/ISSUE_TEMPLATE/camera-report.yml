@@ -1,0 +1,40 @@
+name: Camera report
+description: Tell us how EOS to Immich worked (or didn't) with your camera
+title: "Camera report: "
+labels: [camera report]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Camera model
+      placeholder: EOS R6 Mark II
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Did it work?
+      options:
+        - Yes, photos arrived in Immich
+        - Partly (please describe below)
+        - No
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Pairing, switching the camera on, half-press wakes, anything unexpected.
+  - type: textarea
+    id: report
+    attributes:
+      label: Compatibility report
+      description: |
+        Output of `docker exec eos-to-immich python3 eos_sync.py --compat-report --data-dir /data`.
+        It contains no addresses, identifiers or filenames.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: EOS to Immich version
+      placeholder: 0.1.0

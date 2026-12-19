@@ -1,5 +1,9 @@
 # EOS to Immich
 
+[![Tests](https://github.com/thrkll/eos-to-immich/actions/workflows/tests.yml/badge.svg)](https://github.com/thrkll/eos-to-immich/actions/workflows/tests.yml)
+[![Release](https://img.shields.io/github/v/release/thrkll/eos-to-immich)](https://github.com/thrkll/eos-to-immich/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 Automatic backup from a Canon EOS camera to [Immich](https://immich.app), over your local Wi-Fi.
 
 Phones back up their photos on their own; cameras usually don't, and the photos sit on the memory card until someone gets the card reader out. This software makes a Canon EOS camera behave a bit more like a phone. It runs on a server or an old laptop on your local network, pairs with the camera the same way the Canon phone app does, and copies new photos and videos to your Immich server when you switch the camera on. No Canon software or cloud service involved.
@@ -39,32 +43,41 @@ Status: early. It has been tested on an EOS 80D and Immich v3.4.2, in supervised
 
    The `data` folder holds the settings and the camera pairing, so keep it. To update later: `docker compose pull && docker compose up -d`.
 
+   The container uses host networking because the camera announces itself with multicast, which doesn't reach a container on Docker's own network.
+
 2. Open http://eos-to-immich.local on your phone or laptop. If the name doesn't resolve on your network, use the server's IP address instead (for example http://192.168.1.20). If something else on the server already uses port 80, the page is on port 8765 instead (http://eos-to-immich.local:8765).
 
 3. The page takes you through three steps:
 
-   1️⃣ **Connect to Immich**: enter the Immich address and an API key (Account settings → API keys).
+   1. **Connect to Immich**: enter the Immich address and an API key (Account settings → API keys).
 
-   2️⃣ **Pair the camera**: on the camera, go to Wi-Fi → Connect to smartphone and add a device on the same Wi-Fi network as the server. Accept when it asks to connect to *EOS-Immich*. Existing phone pairings are kept.
+   2. **Pair the camera**: on the camera, go to Wi-Fi → Connect to smartphone and add a device on the same Wi-Fi network as the server. Accept when it asks to connect to *EOS-Immich*. Existing phone pairings are kept.
 
-   3️⃣ **Pick what to back up**: just new photos or everything on the card, which file types, albums per day, and whether to delete the server's copy after upload to Immich.
+   3. **Pick what to back up**: just new photos or everything on the card, which file types, albums per day, and whether to delete the server's copy after upload to Immich.
 
 After the setup, switching the camera on within reach of that network is enough.
 
 The API key only needs the `asset.upload` permission. For albums per day, add `album.read`, `album.create` and `albumAsset.create`. It never needs permission to delete anything.
 
+Anyone on your network can open the page. To stop them changing the settings, set a password under Settings → Page password.
+
+## How it works
+
+Canon's smartphone connection is PTP/IP (the Picture Transfer Protocol over TCP port 15740). When a paired camera joins the network it announces itself with SSDP; EOS to Immich hears that, connects as the "phone", lists the card and copies new originals with the standard read-only PTP operations (`GetObjectHandles`, `GetObjectInfo`, `GetObject`). It then uploads them through the Immich API, which checks the SHA-1 first, so nothing is uploaded twice. A small SQLite database keeps track of what has been copied and uploaded. It is plain Python with no third-party dependencies.
+
 ## Which cameras work?
 
-So far only the EOS 80D has actually been tested. Based on Canon's manuals, my expectations for other models:
+**Tested:** EOS 80D.
 
-| Cameras | Expectation |
-|---|---|
-| EOS 80D | Works |
-| Wi-Fi models from 2015–2016 without Bluetooth (750D, 760D, 1300D, 5D Mark IV, 6D, 70D) | Probably works, they use the same connection as the 80D |
-| Later models with Bluetooth, including EOS R (77D, 800D, 6D Mark II, 90D, 850D, M50, R, RP, R5, R6, R7, R8, R10, R50 and others) | Might work, but you may have to start the connection from the camera menu each time |
-| EOS-1D X Mark III, EOS R3, PowerShot ZOOM | Probably not, they can't connect to a phone through a Wi-Fi network |
+**Reported by others:** none yet. Yours could be the first.
 
-If you try it with another camera, it would be great to hear how it went, whether it worked or not. Please [open an issue](https://github.com/thrkll/eos-to-immich/issues) with the model and what happened. This command prints the relevant details (no addresses, identifiers or filenames):
+Untested, but what Canon's manuals suggest:
+
+- Wi-Fi models without Bluetooth (2012–2016: 6D, 70D, 750D, 760D, 1300D, 5D Mark IV) use the same connection as the 80D and will probably work.
+- Models with Bluetooth (2017 on: 77D, 800D, 6D Mark II, 90D, 850D, M50, R, RP, R5, R6, R7, R8, R10, R50 and others) might work, but you may have to start the connection from the camera menu each time.
+- EOS-1D X Mark III and EOS R3 probably won't: they can't reach a phone through a Wi-Fi network.
+
+If you try it with another camera, it would be great to hear how it went, whether it worked or not. Please [file a camera report](https://github.com/thrkll/eos-to-immich/issues/new?template=camera-report.yml) with the model and what happened. This command prints the relevant details (no addresses, identifiers or filenames):
 
 ```sh
 docker exec eos-to-immich python3 eos_sync.py --compat-report --data-dir /data
@@ -92,6 +105,6 @@ Python 3.9+ with no third-party dependencies. The tests use a simulated camera a
 python3 -m unittest discover -s tests -v
 ```
 
-Issues, camera reports and pull requests are welcome.
+Issues, camera reports and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: [SECURITY.md](SECURITY.md).
 
 Not affiliated with Canon or Immich.

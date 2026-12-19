@@ -29,7 +29,7 @@ The first run creates a client identity in `data/identity.json` and the camera a
 |---|---|
 | `--watch` | Keep running and sync whenever the camera joins the network |
 | `--dashboard-port PORT` | Serve the web page (with `--watch`) |
-| `--dashboard-bind auto` | Make the page reachable from the network as `eos-to-immich.local` (no password) |
+| `--dashboard-bind auto` | Make the page reachable from the network as `eos-to-immich.local` (no password unless one is set on the page) |
 | `--data-dir DIR` | Pairing, settings, catalog and API key (default `./data`) |
 | `--output DIR` | Where originals are saved before upload (default `./downloads`) |
 | `--include jpeg,raw,video` | What to copy (default all three; HEIF counts as jpeg) |
@@ -45,6 +45,10 @@ The first run creates a client identity in `data/identity.json` and the camera a
 | `--compat-report` | Print what the camera reported, for a compatibility report |
 
 Settings saved from the web page live in `DATA_DIR/config.json`. Options given on the command line win over them.
+
+The page password, if set, is a salted hash in `DATA_DIR/page-password`; delete the file to remove a forgotten password.
+
+Immich behind HTTPS with your own certificate authority: mount the CA certificate into the container and point `SSL_CERT_FILE` at it, for example `environment: [SSL_CERT_FILE=/certs/my-ca.pem]` with `volumes: [./my-ca.pem:/certs/my-ca.pem:ro]` in `docker-compose.yml`.
 
 ## How syncing works
 
