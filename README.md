@@ -107,4 +107,10 @@ python3 -m unittest discover -s tests -v
 
 Issues, camera reports and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: [SECURITY.md](SECURITY.md).
 
-Not affiliated with Canon or Immich.
+## Disclaimers
+
+- Written with the help of AI coding tools. The camera behaviour was tested by hand on an EOS 80D.
+- Not affiliated with or endorsed by Canon or the Immich project. Canon and EOS are trademarks of Canon Inc.
+- It uses the camera's smartphone connection, which Canon doesn't document for third parties. A firmware update could change how it behaves.
+- Nothing on the card is ever changed, but don't format the card until you've seen your photos in Immich.
+- Provided as is, without warranty, under the [MIT license](LICENSE).
