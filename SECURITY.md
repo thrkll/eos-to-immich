@@ -10,8 +10,7 @@ rather than in a public issue.
   camera's port 15740, to the internet.
 - By default the page has no password: anyone on your network can open it and change
   the settings, including the Immich server photos go to. Set a password under
-  Settings → Page password to stop that. The status stays readable to everyone on the
-  network.
+  Settings → Page password to stop that: the status and the settings then need it.
 - The page only accepts changes from itself (Host and Origin checks, JSON only), which
   protects against other web sites, including DNS rebinding.
 - The Immich API key is stored in `data/immich-api-key` (mode 600) and is never sent to

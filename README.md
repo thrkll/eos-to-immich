@@ -59,7 +59,7 @@ After the setup, switching the camera on within reach of that network is enough.
 
 The API key only needs the `asset.upload` permission. For albums per day, add `album.read`, `album.create` and `albumAsset.create`. It never needs permission to delete anything.
 
-Anyone on your network can open the page. To stop them changing the settings, set a password under Settings → Page password.
+Anyone on your network can open the page and change the settings. To keep it private, set a password under Settings → Page password.
 
 ## How it works
 

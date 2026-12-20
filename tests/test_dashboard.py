@@ -253,17 +253,21 @@ class PasswordTests(LanTests):
         self.assertIs(self.settings()['password'], False)
         self.assertEqual(self.post('/api/settings', {'include': ['raw']}), (200, {'ok': True}))
 
-    def test_password_locks_settings_but_not_the_status(self):
+    def test_password_locks_the_status_and_settings_but_not_the_page_files(self):
         code, body, cookie = self.session_post('/api/password', {'password': 'hunter22'}, None)
         self.assertEqual((code, body['password']), (200, True))
         self.assertTrue(cookie.startswith(dashboard.COOKIE + '='))
         stored = Path(self.data.name, dashboard.PASSWORD_FILE)
         self.assertEqual(stored.stat().st_mode & 0o777, 0o600)
         self.assertNotIn('hunter22', stored.read_text())
-        # The one who set it stays logged in; anyone else is locked out of settings only.
+        # The one who set it stays logged in; anyone else gets only the page itself.
         self.assertIs(self.settings(cookie)['password'], True)
+        self.assertEqual(self.request('/status.json', headers={'Cookie': cookie})[0], 200)
         self.assertEqual(self.settings(), {'locked': True})
-        self.assertEqual(self.request('/status.json')[0], 200)
+        code, _, body = self.request('/status.json')
+        self.assertEqual((code, json.loads(body)), (401, {'locked': True}))
+        for path in ('/', '/app.js', '/setup.js', '/style.css', '/icon-180.png'):
+            self.assertEqual(self.request(path)[0], 200, path)
         for path in ('/api/settings', '/api/immich', '/api/forget-camera', '/api/password'):
             code, body = self.post(path, {'password': ''} if path == '/api/password' else {})
             self.assertEqual((code, body.get('locked')), (401, True), path)

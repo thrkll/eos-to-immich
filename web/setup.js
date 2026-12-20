@@ -18,7 +18,7 @@
                                    body: JSON.stringify(payload), cache: 'no-store'});
     let body = {};
     try { body = await res.json(); } catch (e) { /* no body */ }
-    if (res.status === 401 && body.locked) loadView();   // logged out (e.g. after a restart)
+    if (res.status === 401 && body.locked && window.eosPoll) window.eosPoll();   // logged out, e.g. after a restart
     if (!res.ok) throw new Error(body.error || 'The server answered ' + res.status + '.');
     return body;
   }
@@ -27,13 +27,10 @@
     const res = await fetch('/settings.json', {cache: 'no-store'});
     if (!res.ok) return;
     const got = await res.json();
-    window.eosLocked = !!got.locked;
-    if (!got.locked) {
-      view = got;
-      fill();
-    }
+    if (got.locked) return;               // app.js shows the unlock form
+    view = got;
+    fill();
     if (last) render(last);
-    if (window.eosRender) window.eosRender();
   }
 
   function includeOf(s) {
@@ -67,8 +64,8 @@
     $('set-url-input').value = s.immich_url || '';
     $('set-immich-change').hidden = fixed.includes('immich_url');
     $('set-password-state').textContent = view.password
-      ? 'On: needed to change these settings'
-      : 'Off: anyone on your home network can change these settings';
+      ? 'On: needed to open this page'
+      : 'Off: anyone on your home network can open this page and change settings';
     $('set-password-change').textContent = view.password ? 'Change' : 'Set';
     $('set-password-remove').hidden = !view.password;
   }
@@ -288,6 +285,7 @@
       await post('/api/login', {password: $('unlock-input').value});
       $('unlock-input').value = '';
       await loadView();
+      await window.eosPoll();
     } catch (err) {
       message('unlock-error', err.message);
     } finally {

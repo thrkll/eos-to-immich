@@ -1272,7 +1272,7 @@ def run_watch(args):
             except OSError as exc:
                 log(f'Could not announce {mdns.NAME} ({exc}); use the address instead')
             log(f'Open http://{mdns.NAME}{suffix} or http://{bind}{suffix} on a phone or computer on '
-                'this network. ' + ('Settings are protected by the page password.' if lock.enabled() else
+                'this network. ' + ('The page is protected by a password.' if lock.enabled() else
                                     'No password: anyone on the network can open it and change the settings '
                                     '(you can set a password on the page).'))
         else:

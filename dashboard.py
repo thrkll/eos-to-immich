@@ -4,8 +4,9 @@ GET requests only read the in-memory status and saved settings; they never conta
 the camera or Immich. Changes are JSON POSTs handled by eos_sync's `actions`.
 
 By default there is no password: anyone on the local network may change settings,
-and the page says so. A password can be set from the page (PageLock); then settings
-are only shown and changed after logging in, while the status stays readable.
+and the page says so. A password can be set from the page (PageLock); then the status
+and settings are only shown, and changes only made, after logging in. The page's own
+files (HTML, scripts, icons) hold no data and stay public, so the login form can load.
 Always checked, against other web sites: the Host header must name this server
 (DNS rebinding), and changes must come from this page (same Origin, JSON body).
 The Immich API key and the password are never sent back.
@@ -226,6 +227,8 @@ def make_handler(status, files, actions=None, extra_hosts=(), lock=None):
                 return self._send(403, b'Forbidden\n', 'text/plain; charset=utf-8')
             path = self.path.partition('?')[0]
             if path == '/status.json':
+                if not self._unlocked():
+                    return self._json(401, {'locked': True})
                 return self._json(200, status.snapshot())
             if path == '/settings.json' and actions is not None:
                 if not self._unlocked():

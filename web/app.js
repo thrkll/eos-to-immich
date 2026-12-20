@@ -356,15 +356,24 @@ function route(st) {
   const setup = st.setup;
   const inSetup = !!setup && !setup.complete;
   const inSettings = !inSetup && !!setup && location.hash === '#settings';
-  const locked = !!window.eosLocked && (inSetup || inSettings);   // set by setup.js
-  document.getElementById('view-unlock').hidden = !locked;
-  document.getElementById('view-setup').hidden = !inSetup || locked;
-  document.getElementById('view-settings').hidden = !inSettings || locked;
+  document.getElementById('view-unlock').hidden = true;
+  document.getElementById('view-setup').hidden = !inSetup;
+  document.getElementById('view-settings').hidden = !inSettings;
   document.getElementById('view-home').hidden = inSetup || inSettings;
   document.getElementById('open-settings').hidden = !setup || inSetup || inSettings;
   document.getElementById('back').hidden = !inSettings;
   document.querySelector('.logo').hidden = inSettings;
   set('bar-title', inSettings ? 'Settings' : 'EOS to Immich');
+}
+
+// A page password is set and this browser has not entered it: only the unlock form.
+function showLocked() {
+  ['view-setup', 'view-settings', 'view-home', 'open-settings', 'back'].forEach(function (id) {
+    document.getElementById(id).hidden = true;
+  });
+  document.getElementById('view-unlock').hidden = false;
+  document.querySelector('.logo').hidden = false;
+  set('bar-title', 'EOS to Immich');
 }
 
 function render(st) {
@@ -462,6 +471,12 @@ function lost() {
 async function poll() {
   try {
     const res = await fetch('/status.json', {cache: 'no-store'});
+    if (res.status === 401) {
+      lastStatus = null;
+      failures = 0;
+      showLocked();
+      return;
+    }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     lastStatus = await res.json();
     failures = 0;
@@ -476,7 +491,7 @@ renderFaq();
 document.getElementById('open-settings').addEventListener('click', function () { location.hash = '#settings'; });
 document.getElementById('back').addEventListener('click', function () { location.hash = ''; });
 window.addEventListener('hashchange', function () { if (lastStatus) render(lastStatus); window.scrollTo(0, 0); });
-window.eosRender = function () { if (lastStatus) render(lastStatus); };
+window.eosPoll = poll;
 poll();
 setInterval(function () { if (!document.hidden) poll(); }, POLL_MS);
 document.addEventListener('visibilitychange', function () { if (!document.hidden) poll(); });

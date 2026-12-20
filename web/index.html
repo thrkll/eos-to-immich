@@ -263,8 +263,8 @@
 <div id="view-unlock" hidden>
   <main class="wrap narrow settings">
     <form id="unlock-form" class="panel unlock" novalidate>
-      <h2>Settings are locked</h2>
-      <p class="muted">Enter the page password to change settings.</p>
+      <h2>This page is locked</h2>
+      <p class="muted">Enter the page password to open it.</p>
       <div class="field">
         <label for="unlock-input">Password</label>
         <input id="unlock-input" type="password" autocomplete="current-password" spellcheck="false">
@@ -323,12 +323,12 @@
 
     <h2 class="group-title">Page password</h2>
     <div class="list">
-      <div class="row"><span class="row-text"><b>Password</b><small id="set-password-state">Off: anyone on your home network can change these settings</small></span><button type="button" class="btn-quiet" id="set-password-change">Set</button></div>
+      <div class="row"><span class="row-text"><b>Password</b><small id="set-password-state">Off: anyone on your home network can open this page and change settings</small></span><button type="button" class="btn-quiet" id="set-password-change">Set</button></div>
       <form id="set-password-form" class="row-form" hidden novalidate>
         <div class="field">
           <label for="set-password-input">New password</label>
           <input id="set-password-input" type="password" autocomplete="new-password" spellcheck="false">
-          <p class="hint">Needed to change settings. The status page stays open to everyone on the network.</p>
+          <p class="hint">Needed to open this page, on each phone or computer. Backups keep running either way.</p>
         </div>
         <p class="error" id="set-password-error" role="alert" hidden></p>
         <div class="actions"><button type="submit" class="btn" id="set-password-save">Save</button><button type="button" class="btn-quiet" id="set-password-remove" hidden>Remove password</button><button type="button" class="btn-quiet" id="set-password-cancel">Cancel</button></div>
