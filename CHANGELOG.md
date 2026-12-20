@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-20)
 
 - Optional page password: the status page and settings can only be opened after logging in.
 - Tests run on GitHub for every push, on Python 3.10 and 3.13; images are only published when they pass.
