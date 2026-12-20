@@ -263,15 +263,16 @@
 <div id="view-unlock" hidden>
   <main class="wrap narrow settings">
     <form id="unlock-form" class="panel unlock" novalidate>
-      <h2>This page is locked</h2>
-      <p class="muted">Enter the page password to open it.</p>
       <div class="field">
-        <label for="unlock-input">Password</label>
+        <h2><label for="unlock-input">Enter the page password</label></h2>
         <input id="unlock-input" type="password" autocomplete="current-password" spellcheck="false">
       </div>
       <p class="error" id="unlock-error" role="alert" hidden></p>
       <button type="submit" class="btn" id="unlock-save">Unlock</button>
-      <p class="hint">Forgot it? Delete the file <code>page-password</code> in the <code>data</code> folder on the server.</p>
+      <details class="forgot">
+        <summary>Forgot password?</summary>
+        <p class="hint">Delete the file <code>page-password</code> in the <code>data</code> folder on the server where eos-to-immich is hosted.</p>
+      </details>
     </form>
   </main>
 </div>

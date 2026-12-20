@@ -263,6 +263,8 @@ label.row { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) { *, *::after { animation: none !important; transition: none !important; } }
 .save .btn-quiet { margin-left: auto; }
 .unlock { margin-top: 24px; }
-.unlock h2 { margin: 0 0 4px; }
-.unlock .muted { margin: 0 0 16px; }
-.unlock .hint { margin-top: 16px; }
+.unlock h2 { margin: 0 0 12px; }
+.unlock h2 label { font: inherit; margin: 0; }
+.forgot { margin-top: 16px; }
+.forgot summary { color: var(--brand); cursor: pointer; width: fit-content; }
+.forgot .hint { margin-top: 8px; }
